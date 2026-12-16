@@ -4,10 +4,15 @@ import { classify } from "../src/classify.ts";
 
 const base = { id: "a", name: "a", state: "idle" as const, waiting: null, reviewDecision: null };
 
-test("blocked と error と done は NEEDS YOU", () => {
+test("blocked と error は NEEDS YOU、done は完了", () => {
   assert.equal(classify({ ...base, state: "blocked" }).section, "needs_you");
   assert.equal(classify({ ...base, state: "error" }).section, "needs_you");
-  assert.equal(classify({ ...base, state: "done" }).section, "needs_you");
+  assert.equal(classify({ ...base, state: "done" }).section, "done");
+});
+
+test("1 ターン以上終えた待機中は「指示待ち」、未着手の待機は IDLE", () => {
+  assert.equal(classify({ ...base, state: "idle", turns: 1 }).reason, "you: 指示待ち");
+  assert.equal(classify({ ...base, state: "idle", turns: 0 }).section, "idle");
 });
 
 test("waiting ラベルがあれば WAITING ON OTHERS", () => {

@@ -128,3 +128,40 @@ test("起動に失敗したら error と理由を残し、プロセスは落ち�
   assert.equal(m.get(agent.id)?.status, "error");
   assert.ok(m.get(agent.id)!.transcript.some((e) => e.kind === "system" && e.text.includes("起動に失敗")));
 });
+
+test("tool_call_update を toolCallId で統合し、diff・親子・状態を保持する", async () => {
+  const m = createAgentManager();
+  const agent = await start(m, "auto");
+  await m.prompt(agent.id, "TOOLS");
+  const tools = m.get(agent.id)!.transcript.filter((e) => e.kind === "tool");
+  assert.equal(tools.length, 2);
+  const edit = tools.find((e) => e.kind === "tool" && e.toolCallId === "t-edit");
+  assert.ok(edit && edit.kind === "tool");
+  assert.equal(edit.status, "completed");
+  assert.equal(edit.toolKind, "edit");
+  assert.equal(edit.parentToolUseId, "t-parent");
+  assert.deepEqual(edit.diffs, [{ path: "/tmp/a.txt", oldText: null, newText: "hello" }]);
+  m.stop(agent.id);
+});
+
+test("plan と使用量とモデルを保持する", async () => {
+  const m = createAgentManager();
+  const agent = await start(m, "auto");
+  await m.prompt(agent.id, "TOOLS");
+  const v = m.get(agent.id)!;
+  assert.deepEqual(v.plan.map((p) => [p.content, p.status]), [["step one", "in_progress"], ["step two", "pending"]]);
+  assert.deepEqual(v.usage, { used: 250, size: 1000 });
+  m.stop(agent.id);
+});
+
+test("最初の依頼がタイトルになり、ターンの時刻が記録される", async () => {
+  const m = createAgentManager();
+  const agent = await start(m, "auto");
+  assert.equal(m.get(agent.id)?.title, null);
+  await m.prompt(agent.id, "最初の依頼です");
+  const v = m.get(agent.id)!;
+  assert.equal(v.title, "最初の依頼です");
+  assert.equal(v.turns, 1);
+  assert.ok(v.turnStartedAt === null && v.lastTurnEndedAt !== null);
+  m.stop(agent.id);
+});

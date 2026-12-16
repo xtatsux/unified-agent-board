@@ -33,7 +33,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const text = msg.params.prompt[0].text;
     const reply = (t) =>
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } } } });
-    if (text.includes("NEEDS_APPROVAL") && mode === askMode) {
+    const update = (u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: u } });
+    if (text.includes("TOOLS")) {
+      update({ sessionUpdate: "plan", entries: [{ content: "step one", status: "in_progress", priority: "medium" }, { content: "step two", status: "pending", priority: "medium" }] });
+      update({ sessionUpdate: "tool_call", toolCallId: "t-parent", title: "Agent(sub task)", kind: "other", status: "pending", rawInput: { description: "sub task" } });
+      update({ sessionUpdate: "tool_call", toolCallId: "t-edit", title: "Write /tmp/a.txt", kind: "edit", status: "pending", rawInput: { file_path: "/tmp/a.txt" }, _meta: { claudeCode: { toolName: "Write", parentToolUseId: "t-parent" } } });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t-edit", status: "in_progress", content: [{ type: "diff", path: "/tmp/a.txt", oldText: null, newText: "hello" }] });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t-edit", status: "completed" });
+      update({ sessionUpdate: "usage_update", size: 1000, used: 250 });
+      reply("tools-done");
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    } else if (text.includes("NEEDS_APPROVAL") && mode === askMode) {
       const reqId = 1000 + msg.id;
       send({
         jsonrpc: "2.0",
