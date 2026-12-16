@@ -6,6 +6,7 @@ if (process.argv.includes("ignore-term")) process.on("SIGTERM", () => {});
 const configStyle = process.argv[2] === "config";
 const askMode = configStyle ? "standard" : "default";
 let mode = "auto";
+let lastMcpServers = [];
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
@@ -21,7 +22,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
   } else if (msg.method === "session/new" && process.argv.includes("no-new")) {
     send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "cannot create session" } });
+  } else if (msg.method === "session/new" && false) {
   } else if (msg.method === "session/new") {
+    lastMcpServers = msg.params?.mcpServers ?? [];
     const result = configStyle
       ? { sessionId: "s1", configOptions: [{ id: "mode", category: "mode", type: "select", currentValue: "auto", options: [{ value: "standard" }, { value: "auto" }] }] }
       : { sessionId: "s1", modes: { currentModeId: "auto", availableModes: [{ id: "default", name: "Manual" }, { id: "auto", name: "Auto" }] } };
@@ -45,7 +48,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const reply = (t) =>
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } } } });
     const update = (u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: u } });
-    if (text.includes("TOOLS")) {
+    if (text.includes("SHOW_MCP")) {
+      reply("mcp:" + JSON.stringify(lastMcpServers));
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    } else if (text.includes("TOOLS")) {
       update({ sessionUpdate: "plan", entries: [{ content: "step one", status: "in_progress", priority: "medium" }, { content: "step two", status: "pending", priority: "medium" }] });
       update({ sessionUpdate: "tool_call", toolCallId: "t-parent", title: "Agent(sub task)", kind: "other", status: "pending", rawInput: { description: "sub task" } });
       update({ sessionUpdate: "tool_call", toolCallId: "t-edit", title: "Write /tmp/a.txt", kind: "edit", status: "pending", rawInput: { file_path: "/tmp/a.txt" }, _meta: { claudeCode: { toolName: "Write", parentToolUseId: "t-parent" } } });

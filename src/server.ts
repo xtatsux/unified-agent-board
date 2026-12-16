@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, type AgentState, type Section } from "./classify.ts";
 import { NOT_LIVE, type AgentManager, type AgentView, type Role } from "./acp-agent.ts";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createTtlCache } from "./cache.ts";
+import { createMcpHandler } from "./mcp.ts";
 import { listDirs } from "./fs-browse.ts";
 import { readDiff, readRepo } from "./git.ts";
 import { listClaudeSessions } from "./history.ts";
@@ -20,6 +22,7 @@ export type AppDeps = {
   claudeCommand: string;
   claudeArgs?: string[];
   cocoCommand?: string;
+  mcpUrl: string;
 };
 
 export type Source = "claude" | "coco";
@@ -57,6 +60,35 @@ export function createApp(deps: AppDeps) {
     source === "claude"
       ? { command: deps.claudeCommand, args: deps.claudeArgs ?? [], mode: "default" }
       : { command: deps.cocoCommand ?? "cortex", args: ["acp", "serve"], mode: "standard" };
+
+  // chief だけが MCP で子を起動できる。トークンは chief ごとに発行し、メモリ上のみで保持する。
+  const tokenByAgent = new Map<string, string>();
+  const agentByToken = new Map<string, string>();
+  const mcpServersFor = (agentId: string) => {
+    let token = tokenByAgent.get(agentId);
+    if (!token) {
+      token = randomBytes(24).toString("base64url");
+      tokenByAgent.set(agentId, token);
+      agentByToken.set(token, agentId);
+    }
+    return [{ type: "http", name: "unified-agent-board", url: deps.mcpUrl, headers: [{ name: "x-uab-mcp-token", value: token }] }];
+  };
+
+  const childrenOf = (parentId: string) => deps.agents.list().filter((a) => a.parentId === parentId);
+
+  const mcpFor = (agentId: string) =>
+    createMcpHandler({
+      spawnChild: async ({ source, name, prompt }) => {
+        const parent = deps.agents.get(agentId);
+        if (!parent) throw new Error("親エージェントが見つかりません");
+        const { command, args, mode } = commandFor(source);
+        const child = deps.agents.start({ name: name || `${source}-child`, source, cwd: parent.cwd, command, args, role: "worker", mode, parentId: agentId });
+        if (prompt) fireAndForget(deps.agents.prompt(child.id, prompt));
+        return { id: child.id, name: child.name };
+      },
+      listChildren: () =>
+        childrenOf(agentId).map((c) => ({ id: c.id, name: c.name, status: c.status, section: toSection(c).section })),
+    });
 
   const agentView = (v: AgentView) => ({ ...v, ...toSection(v), live: deps.agents.isLive(v.id) });
 
@@ -121,6 +153,19 @@ export function createApp(deps: AppDeps) {
         res.end(readFileSync(join(publicDir, url.pathname.slice(1))));
         return;
       }
+      if (url.pathname === "/mcp" && req.method === "POST") {
+        const token = req.headers["x-uab-mcp-token"];
+        const agentId = typeof token === "string" ? agentByToken.get(token) : undefined;
+        if (!agentId) return send(res, 401, { error: "unauthorized" });
+        const msg = (await readBody(req)) as Parameters<ReturnType<typeof mcpFor>["handle"]>[0];
+        const reply = await mcpFor(agentId).handle(msg);
+        if (reply === null) {
+          res.writeHead(202);
+          return res.end();
+        }
+        return send(res, 200, reply);
+      }
+
       if (!url.pathname.startsWith("/api/")) return send(res, 404, { error: "not found" });
       if (!authorized(req)) return send(res, 401, { error: "unauthorized" });
 
@@ -175,7 +220,8 @@ export function createApp(deps: AppDeps) {
         const existing = deps.agents.list().find((a) => a.status === "starting" && a.cwd === projectPath && a.source === source && a.role === role && a.name === name);
         if (existing) return send(res, 201, agentView(existing));
         const { command, args, mode } = commandFor(source);
-        const view = deps.agents.start({ name, source, cwd: projectPath, command, args, role, mode });
+        const id = randomUUID();
+        const view = deps.agents.start({ id, name, source, cwd: projectPath, command, args, role, mode, mcpServers: role === "chief" ? mcpServersFor(id) : [] });
         const prompt = typeof body.prompt === "string" ? body.prompt : "";
         if (prompt) fireAndForget(deps.agents.prompt(view.id, role === "chief" ? `${CHIEF_PROMPT}\n\n${prompt}` : prompt));
         return send(res, 201, agentView(deps.agents.get(view.id) ?? view));
@@ -209,8 +255,9 @@ export function createApp(deps: AppDeps) {
         }
         if (action === "reopen" && req.method === "POST") {
           const { command, args, mode } = commandFor(view.source === "coco" ? "coco" : "claude");
+          const mcpServers = view.role === "chief" ? mcpServersFor(id) : [];
           try {
-            return send(res, 200, agentView(deps.agents.reopen(id, { command, args, mode })));
+            return send(res, 200, agentView(deps.agents.reopen(id, { command, args, mode, mcpServers })));
           } catch (e) {
             return send(res, 409, { error: (e as Error).message });
           }

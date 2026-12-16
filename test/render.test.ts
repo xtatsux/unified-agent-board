@@ -241,3 +241,18 @@ test("トーストのメッセージは無害化される", () => {
 test("トーストがないときは空文字", () => {
   assert.equal(r.renderToast(null), "");
 });
+
+test("子エージェントの一覧は、名前・状態・区分を出し、無いときは出さない", () => {
+  const html = r.renderChildren([
+    { id: "k1", name: "調査担当", status: "idle", section: "needs_you", reason: "you: 指示待ち" },
+    { id: "k2", name: "実装担当", status: "working", section: "working", reason: "" },
+  ]);
+  assert.match(html, /調査担当/);
+  assert.match(html, /実装担当/);
+  assert.match(html, /data-agent="k1"/);
+  assert.equal(r.renderChildren([]), "");
+});
+
+test("子の名前は無害化される", () => {
+  assert.doesNotMatch(r.renderChildren([{ id: "x", name: "<img onerror=1>", status: "idle", section: "idle", reason: "" }]), /<img/);
+});

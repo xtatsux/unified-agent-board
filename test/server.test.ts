@@ -16,7 +16,7 @@ async function setup() {
   const registry = createRegistry(join(dir, "projects.json"));
   const fake = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url));
   const agents = createAgentManager();
-  const app = createApp({ token: "t0k", registry, agents, claudeProjectsRoot: join(dir, "none"), claudeCommand: process.execPath, claudeArgs: [fake] });
+  const app = createApp({ token: "t0k", registry, agents, claudeProjectsRoot: join(dir, "none"), claudeCommand: process.execPath, claudeArgs: [fake], mcpUrl: "http://127.0.0.1:1/mcp" });
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>((r) => server.once("listening", () => r()));
   const { port } = server.address() as { port: number };
@@ -305,6 +305,75 @@ test("停止しているエージェントへの送信は 409 で、画面用に
     assert.match(((await res.json()) as { error: string }).error, /再開/);
     const after = (await (await fetch(`${base}/api/agents/${a.id}`, { headers: auth })).json()) as { live: boolean };
     assert.equal(after.live, false);
+  } finally {
+    await close();
+  }
+});
+
+const mcpCall = (base: string, token: string | null, body: unknown) =>
+  fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { "x-uab-mcp-token": token } : {}) },
+    body: JSON.stringify(body),
+  });
+
+const transcriptMcp = (text: string) => {
+  const m = text.match(/mcp:(.*)$/);
+  return m ? (JSON.parse(m[1]!) as { headers: { name: string; value: string }[] }[]) : null;
+};
+
+test("chief は MCP 接続先とトークンを受け取り、子を起動できる（子は親の下に記録される）", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const chief = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "chief", name: "boss" }) })).json()) as { id: string };
+    await agents.ready(chief.id);
+    await agents.prompt(chief.id, "SHOW_MCP");
+    const servers = transcriptMcp(agents.get(chief.id)!.transcript.map((e) => e.text).join("\n"));
+    assert.ok(servers && servers.length === 1, "chief に MCP サーバが渡される");
+    const token = servers[0]!.headers.find((h) => h.name === "x-uab-mcp-token")!.value;
+    assert.ok(token.length >= 20);
+
+    assert.equal((await mcpCall(base, null, { jsonrpc: "2.0", id: 1, method: "tools/list" })).status, 401);
+    assert.equal((await mcpCall(base, "wrong-token", { jsonrpc: "2.0", id: 1, method: "tools/list" })).status, 401);
+
+    const spawned = (await (await mcpCall(base, token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "spawn_agent", arguments: { source: "claude", name: "kid", prompt: "SHOW_MCP" } } })).json()) as { result: { content: { text: string }[]; isError?: boolean } };
+    assert.equal(spawned.result.isError, undefined);
+    assert.match(spawned.result.content[0]!.text, /kid/);
+    const child = agents.list().find((a) => a.name === "kid")!;
+    assert.equal(child.parentId, chief.id);
+    assert.equal(child.cwd, project);
+
+    const listed = (await (await mcpCall(base, token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_children", arguments: {} } })).json()) as { result: { content: { text: string }[] } };
+    assert.match(listed.result.content[0]!.text, /kid/);
+    await agents.shutdown();
+  } finally {
+    await close();
+  }
+});
+
+test("chief 以外（worker）には MCP サーバを渡さない", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const w = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "worker", name: "w" }) })).json()) as { id: string };
+    await agents.ready(w.id);
+    await agents.prompt(w.id, "SHOW_MCP");
+    assert.deepEqual(transcriptMcp(agents.get(w.id)!.transcript.map((e) => e.text).join("\n")), []);
+    await agents.shutdown();
+  } finally {
+    await close();
+  }
+});
+
+test("子エージェントの起動は、プロジェクト外の親を許さない（親は chief のみ）", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const w = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "worker", name: "w" }) })).json()) as { id: string };
+    await agents.ready(w.id);
+    assert.equal((await mcpCall(base, "anything", { jsonrpc: "2.0", id: 1, method: "tools/list" })).status, 401);
+    await agents.shutdown();
   } finally {
     await close();
   }

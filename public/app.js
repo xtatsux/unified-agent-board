@@ -1,4 +1,4 @@
-import { renderInbox, renderTree, renderBoard, renderConversation, renderGitDiff, renderTimeline, renderStatusBar, renderDirBrowser, renderDirCrumbs, renderToast, reopenLabel, setIfChanged } from "/render.js";
+import { renderInbox, renderTree, renderBoard, renderConversation, renderGitDiff, renderTimeline, renderStatusBar, renderDirBrowser, renderDirCrumbs, renderToast, reopenLabel, renderChildren, setIfChanged } from "/render.js";
 import { parseHash, hashFor } from "/route.js";
 
 const $ = (id) => document.getElementById(id);
@@ -162,6 +162,8 @@ async function refreshDetail() {
   } else {
     changed = setIfChanged(body, renderConversation(a));
   }
+  const children = overview.flatMap((p) => p.agents).filter((c) => c.parentId === a.id);
+  setIfChanged($("agentChildren"), renderChildren(children));
   setIfChanged($("timeline"), renderTimeline({ ...a, toolCount: a.transcript.filter((e) => e.kind === "tool").length }, Date.now()));
   if (changed && nearBottom && route.tab === "conversation") scroller.scrollTop = scroller.scrollHeight;
   renderStatus(Date.now());

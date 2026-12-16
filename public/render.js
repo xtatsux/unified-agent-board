@@ -248,3 +248,11 @@ export function renderDirBrowser(listing) {
   const note = listing.truncated ? `<div class="muted pad">一部のみ表示しています</div>` : "";
   return `${up}${rows}${empty}${note}`;
 }
+
+export function renderChildren(children) {
+  if (!children || children.length === 0) return "";
+  const rows = children
+    .map((c) => `<a class="child-row" href="#/agents/${esc(c.id)}" data-agent="${esc(c.id)}"><span class="icon ${esc(c.section)}">${SECTION_ICON[c.section] ?? "○"}</span>${esc(c.name)} <span class="muted">${esc(STATUS_LABEL[c.status] ?? c.status)}${c.reason ? " · " + esc(reasonLabel(c.reason)) : ""}</span></a>`)
+    .join("");
+  return `<div class="children"><div class="children-title">子エージェント (${children.length})</div>${rows}</div>`;
+}

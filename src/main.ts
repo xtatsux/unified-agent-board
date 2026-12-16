@@ -20,6 +20,7 @@ const app = createApp({
   agents,
   claudeProjectsRoot: join(homedir(), ".claude", "projects"),
   claudeCommand: join(repoRoot, "node_modules", ".bin", "claude-agent-acp"),
+  mcpUrl: `http://127.0.0.1:${port}/mcp`,
 });
 
 app.listen(port, "127.0.0.1", () => {

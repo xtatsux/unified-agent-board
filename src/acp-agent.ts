@@ -57,7 +57,9 @@ export type AgentView = {
 };
 
 export type StartOptions = {
+  id?: string;
   parentId?: string | null;
+  mcpServers?: unknown[];
   name: string;
   source: string;
   cwd: string;
@@ -67,7 +69,7 @@ export type StartOptions = {
   mode: string;
 };
 
-export type LaunchOptions = { command: string; args: string[]; mode: string };
+export type LaunchOptions = { command: string; args: string[]; mode: string; mcpServers?: unknown[] };
 
 export type AgentManager = {
   start(opts: StartOptions): AgentView;
@@ -338,8 +340,8 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
     entry.init = (async () => {
       await entry.rpc.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
       const session = (how === "resume"
-        ? await entry.rpc.request("session/resume", { sessionId: view.sessionId, cwd: view.cwd, mcpServers: [] })
-        : await entry.rpc.request("session/new", { cwd: view.cwd, mcpServers: [] })) as {
+        ? await entry.rpc.request("session/resume", { sessionId: view.sessionId, cwd: view.cwd, mcpServers: launch.mcpServers ?? [] })
+        : await entry.rpc.request("session/new", { cwd: view.cwd, mcpServers: launch.mcpServers ?? [] })) as {
         sessionId?: string;
         modes?: { availableModes?: { id: string }[] };
         configOptions?: { id: string; options?: { value: string }[] }[];
@@ -365,7 +367,7 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
 
   return {
     start(opts) {
-      const id = randomUUID();
+      const id = opts.id ?? randomUUID();
       const view: AgentView = {
         id,
         name: opts.name,
@@ -390,7 +392,7 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
         exitCode: undefined,
         lastActivityAt: Date.now(),
       };
-      connect(view, { command: opts.command, args: opts.args, mode: opts.mode }, "new");
+      connect(view, { command: opts.command, args: opts.args, mode: opts.mode, mcpServers: opts.mcpServers ?? [] }, "new");
       return view;
     },
 
