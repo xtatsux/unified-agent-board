@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,26 +59,39 @@ test("登録されていないプロジェクトへのエージェント起動�
 });
 
 const view = (over: Partial<AgentView>): AgentView => ({
-  id: "x", name: "x", cwd: "/", role: "worker", source: "claude", status: "idle", sessionId: "s", approvals: [], transcript: [], exitCode: undefined, lastActivityAt: 0, ...over,
+  id: "x", name: "x", cwd: "/", role: "worker", source: "claude", status: "idle", sessionId: "s", approvals: [], transcript: [],
+  title: null, plan: [], usage: null, model: null, mode: null, turns: 0, turnStartedAt: null, lastTurnEndedAt: null, createdAt: 0,
+  exitCode: undefined, lastActivityAt: 0, ...over,
 });
 
 test("状態と承認の有無から画面のセクションを決める", () => {
   assert.equal(toSection(view({ status: "working" })).section, "working");
-  assert.equal(toSection(view({ status: "idle" })).section, "idle");
+  assert.equal(toSection(view({ status: "starting" })).section, "working");
+  assert.equal(toSection(view({ status: "idle", turns: 0 })).section, "idle");
   assert.equal(toSection(view({ status: "blocked" })).section, "needs_you");
   assert.equal(toSection(view({ status: "error" })).section, "needs_you");
-  assert.equal(toSection(view({ status: "done" })).section, "needs_you");
+  assert.equal(toSection(view({ status: "done" })).section, "done");
   assert.equal(toSection(view({ status: "working", approvals: [{ requestId: 1, title: "Write x", options: [] }] })).reason, "you: 承認 — Write x");
 });
 
-test("描画用スクリプトはトークンなしで配信され、API は保護されたまま", async () => {
+test("ターンを終えて待機中のエージェントは「指示待ち」として要対応に入る", () => {
+  const r = toSection(view({ status: "idle", turns: 1 }));
+  assert.equal(r.section, "needs_you");
+  assert.equal(r.reason, "you: 指示待ち");
+});
+
+test("画面用の静的ファイルはトークンなしで配信され、API は保護されたまま", async () => {
   const { base, close } = await setup();
   try {
-    const js = await fetch(`${base}/render.js`);
-    assert.equal(js.status, 200);
-    assert.match(js.headers.get("content-type") ?? "", /javascript/);
+    for (const name of ["render.js", "route.js", "app.js", "style.css"]) {
+      const res = await fetch(`${base}/${name}`);
+      assert.equal(res.status, 200, name);
+    }
+    assert.match((await fetch(`${base}/render.js`)).headers.get("content-type") ?? "", /javascript/);
+    assert.match((await fetch(`${base}/style.css`)).headers.get("content-type") ?? "", /css/);
     assert.equal((await fetch(`${base}/api/overview`)).status, 401);
     assert.equal((await fetch(`${base}/..%2Fpackage.json`)).status, 404);
+    assert.equal((await fetch(`${base}/package.json`)).status, 404);
   } finally {
     await close();
   }
@@ -109,6 +123,72 @@ test("名前が違えば別のエージェントとして起動できる", async
     await Promise.all([agents.ready(a.id), agents.ready(b.id)]);
     agents.stop(a.id);
     agents.stop(b.id);
+  } finally {
+    await close();
+  }
+});
+
+test("完了にすると完了セクションに移り、プロセスは止まる", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const a = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "worker", name: "fin" }) })).json()) as { id: string };
+    await agents.ready(a.id);
+    const res = await fetch(`${base}/api/agents/${a.id}/complete`, { method: "POST", headers: auth });
+    assert.equal(res.status, 204);
+    const after = (await (await fetch(`${base}/api/agents/${a.id}`, { headers: auth })).json()) as { section: string; status: string };
+    assert.equal(after.section, "done");
+    assert.equal(after.status, "done");
+    assert.equal((await fetch(`${base}/api/agents/nope/complete`, { method: "POST", headers: auth })).status, 404);
+  } finally {
+    await close();
+  }
+});
+
+test("overview は軽量で、会話本文や git 状態を含まない", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const a = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "worker", name: "ov" }) })).json()) as { id: string };
+    await agents.ready(a.id);
+    await agents.prompt(a.id, "secret transcript text");
+    const ov = (await (await fetch(`${base}/api/overview`, { headers: auth })).json()) as { path: string; agents: Record<string, unknown>[]; repo?: unknown; sessions?: unknown }[];
+    const p = ov.find((x) => x.path === project)!;
+    assert.equal("repo" in p, false);
+    assert.equal("sessions" in p, false);
+    const card = p.agents[0]!;
+    assert.equal(card.title, "secret transcript text");
+    assert.equal("transcript" in card, false);
+    assert.equal("approvals" in card, true);
+    agents.stop(a.id);
+  } finally {
+    await close();
+  }
+});
+
+test("プロジェクトの git 状態と diff を返す", async () => {
+  const { base, project, close } = await setup();
+  try {
+    const sh = (...a: string[]) => execFileSync("git", ["-C", project, ...a], { stdio: "pipe" });
+    sh("init", "-q", "-b", "main");
+    sh("config", "user.email", "t@example.com");
+    sh("config", "user.name", "t");
+    writeFileSync(join(project, "a.txt"), "one\n");
+    sh("add", ".");
+    sh("commit", "-q", "-m", "init");
+    writeFileSync(join(project, "a.txt"), "two\n");
+    writeFileSync(join(project, "new.txt"), "x");
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const q = encodeURIComponent(project);
+    const git = (await (await fetch(`${base}/api/projects/git?path=${q}`, { headers: auth })).json()) as { status: { branch: string; modified: number; untracked: number } };
+    assert.equal(git.status.branch, "main");
+    assert.equal(git.status.modified, 1);
+    const diff = (await (await fetch(`${base}/api/projects/diff?path=${q}`, { headers: auth })).json()) as { diff: string; untracked: string[]; truncated: boolean };
+    assert.match(diff.diff, /-one/);
+    assert.match(diff.diff, /\+two/);
+    assert.deepEqual(diff.untracked, ["new.txt"]);
+    assert.equal(diff.truncated, false);
+    assert.equal((await fetch(`${base}/api/projects/git?path=${encodeURIComponent("/etc")}`, { headers: auth })).status, 404);
   } finally {
     await close();
   }

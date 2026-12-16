@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, type AgentState, type Section } from "./classify.ts";
 import type { AgentManager, AgentView, Role } from "./acp-agent.ts";
-import { readRepo } from "./git.ts";
+import { createTtlCache } from "./cache.ts";
+import { readDiff, readRepo } from "./git.ts";
 import { listClaudeSessions } from "./history.ts";
 import type { Registry } from "./registry.ts";
 
@@ -26,11 +27,18 @@ const CHIEF_PROMPT =
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), "..", "public");
 
+const STATIC_FILES: Record<string, string> = {
+  "/render.js": "text/javascript; charset=utf-8",
+  "/route.js": "text/javascript; charset=utf-8",
+  "/app.js": "text/javascript; charset=utf-8",
+  "/style.css": "text/css; charset=utf-8",
+};
+
 export function toSection(v: AgentView): { section: Section; reason: string } {
   const pending = v.approvals[0];
   if (pending) return { section: "needs_you", reason: `you: 承認 — ${pending.title}` };
-  const state = (v.status === "starting" ? "idle" : v.status) as AgentState;
-  return classify({ id: v.id, name: v.name, state, waiting: null, reviewDecision: null });
+  const state = (v.status === "starting" ? "working" : v.status) as AgentState;
+  return classify({ id: v.id, name: v.name, state, waiting: null, reviewDecision: null, turns: v.turns });
 }
 
 export function createApp(deps: AppDeps) {
@@ -50,14 +58,25 @@ export function createApp(deps: AppDeps) {
 
   const agentView = (v: AgentView) => ({ ...v, ...toSection(v) });
 
-  const overview = async () =>
-    Promise.all(
-      deps.registry.list().map(async (p) => {
-        const repo = await readRepo(p.path).catch(() => null);
-        const agents = deps.agents.list().filter((a) => a.cwd === p.path).map(agentView);
-        return { ...p, repo, agents, sessions: listClaudeSessions(deps.claudeProjectsRoot, p.path).slice(0, 20) };
-      }),
-    );
+  const card = (v: AgentView) => {
+    const { transcript, plan, ...rest } = v;
+    const tools = transcript.filter((e) => e.kind === "tool");
+    const lastTool = tools[tools.length - 1];
+    return {
+      ...rest,
+      ...toSection(v),
+      toolCount: tools.length,
+      planDone: plan.filter((p) => p.status === "completed").length,
+      planTotal: plan.length,
+      lastTool: lastTool && lastTool.kind === "tool" ? { title: lastTool.title, status: lastTool.status, startedAt: lastTool.startedAt } : null,
+    };
+  };
+
+  const overview = () => deps.registry.list().map((p) => ({ ...p, agents: deps.agents.list().filter((a) => a.cwd === p.path).map(card) }));
+
+  const gitCache = createTtlCache<Awaited<ReturnType<typeof readRepo>> | null>(10_000);
+  const sessionsCache = createTtlCache<ReturnType<typeof listClaudeSessions>>(10_000);
+  const registered = (path: string | null) => (path !== null && deps.registry.list().some((p) => p.path === path) ? path : null);
 
   const readBody = (req: IncomingMessage) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -93,15 +112,24 @@ export function createApp(deps: AppDeps) {
         res.end(readFileSync(join(publicDir, "index.html")));
         return;
       }
-      if (url.pathname === "/render.js" && req.method === "GET") {
-        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
-        res.end(readFileSync(join(publicDir, "render.js")));
+      const staticType = STATIC_FILES[url.pathname];
+      if (staticType && req.method === "GET") {
+        res.writeHead(200, { "content-type": staticType, "cache-control": "no-store" });
+        res.end(readFileSync(join(publicDir, url.pathname.slice(1))));
         return;
       }
       if (!url.pathname.startsWith("/api/")) return send(res, 404, { error: "not found" });
       if (!authorized(req)) return send(res, 401, { error: "unauthorized" });
 
-      if (url.pathname === "/api/overview" && req.method === "GET") return send(res, 200, await overview());
+      if (url.pathname === "/api/overview" && req.method === "GET") return send(res, 200, overview());
+
+      if (req.method === "GET" && /^\/api\/projects\/(git|diff|sessions)$/.test(url.pathname)) {
+        const path = registered(url.searchParams.get("path"));
+        if (!path) return send(res, 404, { error: "project not registered" });
+        if (url.pathname.endsWith("/git")) return send(res, 200, await gitCache.get(path, () => readRepo(path).catch(() => null)));
+        if (url.pathname.endsWith("/diff")) return send(res, 200, await readDiff(path));
+        return send(res, 200, await sessionsCache.get(path, async () => listClaudeSessions(deps.claudeProjectsRoot, path).slice(0, 20)));
+      }
 
       if (url.pathname === "/api/projects" && req.method === "GET") return send(res, 200, deps.registry.list());
 
@@ -138,7 +166,7 @@ export function createApp(deps: AppDeps) {
         return send(res, 201, agentView(deps.agents.get(view.id) ?? view));
       }
 
-      const m = url.pathname.match(/^\/api\/agents\/([^/]+)(\/(input|approve|cancel))?$/);
+      const m = url.pathname.match(/^\/api\/agents\/([^/]+)(\/(input|approve|cancel|complete))?$/);
       if (m) {
         const id = m[1] as string;
         const action = m[3];
@@ -157,6 +185,10 @@ export function createApp(deps: AppDeps) {
           } catch (e) {
             return send(res, 404, { error: (e as Error).message });
           }
+          return send(res, 204, null);
+        }
+        if (action === "complete" && req.method === "POST") {
+          deps.agents.stop(id);
           return send(res, 204, null);
         }
         if (action === "cancel" && req.method === "POST") {

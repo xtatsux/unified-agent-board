@@ -73,3 +73,18 @@ export async function readRepo(path: string): Promise<{ status: RepoStatus; work
   ]);
   return { status: parseStatusV2(statusOut), worktrees: parseWorktreeList(wtOut) };
 }
+
+const MAX_DIFF_BYTES = 512 * 1024;
+
+export async function readDiff(path: string): Promise<{ diff: string; untracked: string[]; truncated: boolean }> {
+  const [diffOut, untrackedOut] = await Promise.all([
+    git(path, ["diff", "HEAD", "--no-color", "--no-ext-diff"]).catch(() => git(path, ["diff", "--no-color", "--no-ext-diff"]).catch(() => "")),
+    git(path, ["ls-files", "--others", "--exclude-standard"]).catch(() => ""),
+  ]);
+  const truncated = Buffer.byteLength(diffOut) > MAX_DIFF_BYTES;
+  return {
+    diff: truncated ? diffOut.slice(0, MAX_DIFF_BYTES) : diffOut,
+    untracked: untrackedOut.split("\n").filter(Boolean),
+    truncated,
+  };
+}
