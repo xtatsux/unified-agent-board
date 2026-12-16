@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
 const pendingPrompts = new Map();
+if (process.argv.includes("ignore-term")) process.on("SIGTERM", () => {});
 const configStyle = process.argv[2] === "config";
 const askMode = configStyle ? "standard" : "default";
 let mode = "auto";
@@ -18,6 +19,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   if (msg.method === "initialize") {
     send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === "session/new" && process.argv.includes("no-new")) {
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "cannot create session" } });
   } else if (msg.method === "session/new") {
     const result = configStyle
       ? { sessionId: "s1", configOptions: [{ id: "mode", category: "mode", type: "select", currentValue: "auto", options: [{ value: "standard" }, { value: "auto" }] }] }
@@ -26,6 +29,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (msg.method === "session/set_config_option") {
     mode = msg.params.value;
     send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [{ id: "mode", currentValue: mode }] } });
+  } else if (msg.method === "session/resume") {
+    if (process.argv.includes("no-resume")) {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "session not found" } });
+    } else if (configStyle) {
+      send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [{ id: "mode", category: "mode", type: "select", currentValue: "auto", options: [{ value: "standard" }, { value: "auto" }] }] } });
+    } else {
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId, modes: { currentModeId: "auto", availableModes: [{ id: "default", name: "Manual" }, { id: "auto", name: "Auto" }] } } });
+    }
   } else if (msg.method === "session/set_mode") {
     mode = msg.params.modeId;
     send({ jsonrpc: "2.0", id: msg.id, result: {} });

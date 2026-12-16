@@ -12,10 +12,12 @@ const stateDir = join(homedir(), ".unified-agent-board");
 const token = randomBytes(24).toString("base64url");
 const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 
+const agents = createAgentManager({ store: createStore(join(stateDir, "agents")) });
+
 const app = createApp({
   token,
   registry: createRegistry(join(stateDir, "projects.json")),
-  agents: createAgentManager({ store: createStore(join(stateDir, "agents")) }),
+  agents,
   claudeProjectsRoot: join(homedir(), ".claude", "projects"),
   claudeCommand: join(repoRoot, "node_modules", ".bin", "claude-agent-acp"),
 });
@@ -23,3 +25,14 @@ const app = createApp({
 app.listen(port, "127.0.0.1", () => {
   console.log(`unified-agent-board: http://127.0.0.1:${port}/#token=${token}`);
 });
+
+let shuttingDown = false;
+const shutdown = async (signal: string) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} を受け取りました。エージェントを停止します`);
+  app.close();
+  await agents.shutdown();
+  process.exit(0);
+};
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void shutdown(signal));

@@ -48,6 +48,7 @@ export type AgentView = {
   turns: number;
   turnStartedAt: number | null;
   lastTurnEndedAt: number | null;
+  completedAt: number | null;
   createdAt: number;
   exitCode: number | null | undefined;
   lastActivityAt: number;
@@ -63,8 +64,14 @@ export type StartOptions = {
   mode: string;
 };
 
+export type LaunchOptions = { command: string; args: string[]; mode: string };
+
 export type AgentManager = {
   start(opts: StartOptions): AgentView;
+  complete(id: string): void;
+  reopen(id: string, launch: LaunchOptions): AgentView;
+  pid(id: string): number | undefined;
+  shutdown(): Promise<void>;
   ready(id: string): Promise<void>;
   prompt(id: string, text: string): Promise<void>;
   approve(id: string, requestId: number, optionId: string | null): void;
@@ -76,12 +83,13 @@ export type AgentManager = {
 
 type Internal = { view: AgentView; rpc: Rpc; child: ReturnType<typeof spawn>; init: Promise<void> };
 
-export type ManagerOptions = { store?: Store; saveDelayMs?: number };
+export type ManagerOptions = { store?: Store; saveDelayMs?: number; killGraceMs?: number };
 
 export function createAgentManager(options: ManagerOptions = {}): AgentManager {
   const agents = new Map<string, Internal>();
   const { store } = options;
   const saveDelay = options.saveDelayMs ?? 500;
+  const killGrace = options.killGraceMs ?? 2000;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const scheduleSave = (view: AgentView) => {
@@ -105,7 +113,7 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
 
   for (const saved of store?.loadAll() ?? []) {
     const wasLive = saved.status !== "done" && saved.status !== "error";
-    const restored: AgentView = { ...saved, approvals: [], turnStartedAt: null, exitCode: saved.exitCode ?? null };
+    const restored: AgentView = { ...saved, approvals: [], turnStartedAt: null, completedAt: saved.completedAt ?? null, exitCode: saved.exitCode ?? null };
     if (wasLive) {
       restored.status = "done";
       restored.transcript = [...restored.transcript, { kind: "system", text: "サーバの再起動により、このエージェントは中断されました" }];
@@ -223,10 +231,79 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
 
   const get = (id: string) => agents.get(id)?.view;
 
+  const exited = (child: ReturnType<typeof spawn>) => child.exitCode !== null || child.signalCode !== null;
+
+  const terminate = (a: Internal): Promise<void> => {
+    const child = a.child;
+    if (!child || exited(child)) return Promise.resolve();
+    return new Promise((resolve) => {
+      child.once("exit", () => resolve());
+      a.rpc.close();
+      setTimeout(() => {
+        if (!exited(child)) child.kill("SIGTERM");
+      }, 50).unref();
+      setTimeout(() => {
+        if (!exited(child)) child.kill("SIGKILL");
+      }, killGrace).unref();
+    });
+  };
+
+  const connect = (view: AgentView, launch: LaunchOptions, how: "new" | "resume") => {
+    const child = spawn(launch.command, launch.args, { cwd: view.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const entry: Internal = { view, child, rpc: undefined as unknown as Rpc, init: Promise.resolve() };
+    entry.rpc = createRpc(child, {
+      onNotification: (msg) => onNotification(entry, msg),
+      onRequest: (msg) => onRequest(entry, msg),
+    });
+    agents.set(view.id, entry);
+
+    const label = how === "resume" ? "再開" : "起動";
+    const fail = (reason: string) => {
+      pushEntry(view, { kind: "system", text: `${label}に失敗しました: ${reason}` });
+      view.status = "error";
+      touch(view);
+      void terminate(entry);
+    };
+    child.on("error", (e) => fail(e.message));
+    child.on("exit", (code) => {
+      if (agents.get(view.id) !== entry) return;
+      view.exitCode = code;
+      if (view.status === "starting") fail(`プロセスが終了しました (code ${code})`);
+      else if (view.status !== "done") view.status = code === 0 ? "done" : "error";
+      touch(view);
+    });
+
+    entry.init = (async () => {
+      await entry.rpc.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+      const session = (how === "resume"
+        ? await entry.rpc.request("session/resume", { sessionId: view.sessionId, cwd: view.cwd, mcpServers: [] })
+        : await entry.rpc.request("session/new", { cwd: view.cwd, mcpServers: [] })) as {
+        sessionId?: string;
+        modes?: { availableModes?: { id: string }[] };
+        configOptions?: { id: string; options?: { value: string }[] }[];
+      };
+      if (how === "new") view.sessionId = session.sessionId ?? null;
+      const sessionId = view.sessionId as string;
+      const modeOption = session.configOptions?.find((o) => o.id === "mode");
+      if (session.modes?.availableModes?.some((m) => m.id === launch.mode)) {
+        await entry.rpc.request("session/set_mode", { sessionId, modeId: launch.mode });
+      } else if (modeOption?.options?.some((o) => o.value === launch.mode)) {
+        await entry.rpc.request("session/set_config_option", { sessionId, configId: "mode", value: launch.mode });
+      } else {
+        pushEntry(view, { kind: "system", text: `モード ${launch.mode} は利用できないため、既定のまま起動しました` });
+      }
+      if (view.status === "starting") view.status = "idle";
+      touch(view);
+    })();
+    entry.init.catch((e: Error) => {
+      if (view.status === "starting") fail(e.message);
+    });
+    return entry;
+  };
+
   return {
     start(opts) {
       const id = randomUUID();
-      const child = spawn(opts.command, opts.args, { cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
       const view: AgentView = {
         id,
         name: opts.name,
@@ -245,49 +322,38 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
         turns: 0,
         turnStartedAt: null,
         lastTurnEndedAt: null,
+        completedAt: null,
         createdAt: Date.now(),
         exitCode: undefined,
         lastActivityAt: Date.now(),
       };
-      const entry: Internal = { view, child, rpc: undefined as unknown as Rpc, init: Promise.resolve() };
-      entry.rpc = createRpc(child, {
-        onNotification: (msg) => onNotification(entry, msg),
-        onRequest: (msg) => onRequest(entry, msg),
-      });
-      agents.set(id, entry);
+      connect(view, { command: opts.command, args: opts.args, mode: opts.mode }, "new");
+      return view;
+    },
 
-      const fail = (reason: string) => {
-        pushEntry(view, { kind: "system", text: `起動に失敗しました: ${reason}` });
-        view.status = "error";
-      };
-      child.on("error", (e) => fail(e.message));
-      child.on("exit", (code) => {
-        view.exitCode = code;
-        if (view.status === "starting") fail(`プロセスが終了しました (code ${code})`);
-        else if (view.status !== "done") view.status = code === 0 ? "done" : "error";
-      });
+    complete(id) {
+      const a = agents.get(id);
+      if (!a) throw new Error("agent not found");
+      a.view.completedAt = Date.now();
+      this.stop(id);
+    },
 
-      entry.init = (async () => {
-        await entry.rpc.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-        const session = (await entry.rpc.request("session/new", { cwd: opts.cwd, mcpServers: [] })) as {
-          sessionId: string;
-          modes?: { availableModes?: { id: string }[] };
-          configOptions?: { id: string; options?: { value: string }[] }[];
-        };
-        view.sessionId = session.sessionId;
-        const modeOption = session.configOptions?.find((o) => o.id === "mode");
-        if (session.modes?.availableModes?.some((m) => m.id === opts.mode)) {
-          await entry.rpc.request("session/set_mode", { sessionId: session.sessionId, modeId: opts.mode });
-        } else if (modeOption?.options?.some((o) => o.value === opts.mode)) {
-          await entry.rpc.request("session/set_config_option", { sessionId: session.sessionId, configId: "mode", value: opts.mode });
-        } else {
-          pushEntry(view, { kind: "system", text: `モード ${opts.mode} は利用できないため、既定のまま起動しました` });
-        }
-        if (view.status === "starting") view.status = "idle";
-      })();
-      entry.init.catch((e: Error) => {
-        if (view.status === "starting") fail(e.message);
-      });
+    reopen(id, launch) {
+      const a = agents.get(id);
+      if (!a) throw new Error("agent not found");
+      const live = a.child && a.view.exitCode === undefined && a.view.status !== "done" && a.view.status !== "error";
+      if (live) {
+        a.view.completedAt = null;
+        return a.view;
+      }
+      if (!a.view.sessionId) throw new Error("再開できるセッションがありません");
+      const view = a.view;
+      view.completedAt = null;
+      view.exitCode = undefined;
+      view.approvals = [];
+      view.status = "starting";
+      touch(view);
+      connect(view, launch, "resume");
       return view;
     },
 
@@ -350,11 +416,26 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
       if (!a) return;
       a.view.status = "done";
       touch(a.view);
-      if (!a.child) return;
-      a.rpc.close();
-      setTimeout(() => {
-        if (a.view.exitCode === undefined) a.child.kill("SIGTERM");
-      }, 2000).unref();
+      terminate(a);
+    },
+
+    pid(id) {
+      return agents.get(id)?.child?.pid;
+    },
+
+    async shutdown() {
+      const running = [...agents.values()].filter((a) => a.child && a.child.exitCode === null && a.child.signalCode === null);
+      for (const a of running) a.view.status = "done";
+      await Promise.all(running.map((a) => terminate(a)));
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+      for (const a of agents.values()) {
+        try {
+          store?.save(a.view);
+        } catch {
+          continue;
+        }
+      }
     },
 
     get,
