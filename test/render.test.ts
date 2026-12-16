@@ -200,3 +200,44 @@ test("パンくずは各階層に移動できる", () => {
   assert.match(html, /data-dir="\/Users\/me"/);
   assert.match(html, /data-dir="\/Users\/me\/work"/);
 });
+
+test("完了列のカードには「戻す」ボタンがあり、カードは入れ子のリンクにならない", () => {
+  const html = r.renderBoard([project([card({ id: "d1", section: "done", status: "done", completedAt: NOW - 60_000 })])], NOW, {});
+  assert.match(html, /data-reopen="d1"/);
+  assert.match(html, /戻す/);
+  assert.doesNotMatch(html, /<a[^>]*class="card"[^>]*>[\s\S]*?<button/);
+  assert.match(html, /<a[^>]*href="#\/agents\/d1"/);
+});
+
+test("完了以外の列のカードには「戻す」を出さない", () => {
+  const html = r.renderBoard([project([card({ id: "w1", section: "working" }), card({ id: "n1", section: "needs_you" })])], NOW, {});
+  assert.doesNotMatch(html, /data-reopen/);
+});
+
+test("中断やエラーで止まったカードには「再開」を出す", () => {
+  const html = r.renderBoard([project([card({ id: "e1", section: "needs_you", status: "error", reason: "you: エラー確認" })])], NOW, {});
+  assert.match(html, /data-reopen="e1"[^>]*>再開/);
+});
+
+test("完了を戻すボタンの文言は、完了したものと中断されたもので分ける", () => {
+  assert.equal(r.reopenLabel({ status: "done", completedAt: 1 }), "完了を戻す");
+  assert.equal(r.reopenLabel({ status: "done", completedAt: null }), "再開");
+  assert.equal(r.reopenLabel({ status: "error", completedAt: null }), "再開");
+  assert.equal(r.reopenLabel({ status: "idle", completedAt: null }), null);
+  assert.equal(r.reopenLabel({ status: "working", completedAt: null }), null);
+});
+
+test("完了直後のトーストは、元に戻す操作を持つ", () => {
+  const html = r.renderToast({ message: "完了にしました", agentId: "a9" });
+  assert.match(html, /完了にしました/);
+  assert.match(html, /data-undo="a9"/);
+  assert.match(html, /元に戻す/);
+});
+
+test("トーストのメッセージは無害化される", () => {
+  assert.doesNotMatch(r.renderToast({ message: "<script>x</script>", agentId: "a" }), /<script>/);
+});
+
+test("トーストがないときは空文字", () => {
+  assert.equal(r.renderToast(null), "");
+});

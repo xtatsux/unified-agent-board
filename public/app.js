@@ -1,4 +1,4 @@
-import { renderInbox, renderTree, renderBoard, renderConversation, renderGitDiff, renderTimeline, renderStatusBar, renderDirBrowser, renderDirCrumbs, setIfChanged } from "/render.js";
+import { renderInbox, renderTree, renderBoard, renderConversation, renderGitDiff, renderTimeline, renderStatusBar, renderDirBrowser, renderDirCrumbs, renderToast, reopenLabel, setIfChanged } from "/render.js";
 import { parseHash, hashFor } from "/route.js";
 
 const $ = (id) => document.getElementById(id);
@@ -144,10 +144,13 @@ async function refreshDetail() {
   detail = a;
   const card = findCard(id);
   $("crumb").textContent = `${card ? card.project.name : ""} / ${a.title || a.name}`;
-  const finished = a.status === "done";
-  $("composer").hidden = finished;
-  $("complete").hidden = finished;
+  const finished = a.status === "done" || a.status === "starting" || a.status === "error";
+  const reopenText = reopenLabel(a);
+  $("composer").hidden = a.status === "done" || a.status === "starting";
+  $("complete").hidden = a.status === "done";
   $("cancel").hidden = finished;
+  $("reopen").hidden = !reopenText;
+  if (reopenText) $("reopen").textContent = reopenText;
   const body = $("agentBody");
   const scroller = $("main");
   const nearBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;
@@ -201,11 +204,56 @@ $("txt").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.isComposing) send();
 });
 $("cancel").addEventListener("click", () => route.view === "agent" && post(`/api/agents/${route.id}/cancel`).catch(showError));
+let toastTimer = null;
+function showToast(toast) {
+  clearTimeout(toastTimer);
+  const el = $("toast");
+  el.hidden = !toast;
+  el.innerHTML = renderToast(toast);
+  if (toast) toastTimer = setTimeout(() => showToast(null), 10_000);
+}
+
+async function reopenAgent(id) {
+  try {
+    await post(`/api/agents/${id}/reopen`);
+    showError(null);
+  } catch (err) {
+    showError(err);
+  }
+  await refreshOverview();
+  if (route.view === "agent" && route.id === id) refreshDetail();
+}
+
 $("complete").addEventListener("click", async () => {
   if (route.view !== "agent") return;
-  await post(`/api/agents/${route.id}/complete`).catch(showError);
+  const id = route.id;
+  await post(`/api/agents/${id}/complete`).catch(showError);
   location.hash = "#/";
+  showToast({ message: "完了にしました", agentId: id });
   refreshOverview();
+});
+
+$("reopen").addEventListener("click", () => route.view === "agent" && reopenAgent(route.id));
+
+$("toast").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-toast-close]")) return showToast(null);
+  const undo = e.target.closest("[data-undo]");
+  if (!undo) return;
+  showToast(null);
+  await reopenAgent(undo.dataset.undo);
+});
+
+$("board").addEventListener("click", (e) => {
+  const reopen = e.target.closest("[data-reopen]");
+  if (reopen) {
+    e.preventDefault();
+    reopen.disabled = true;
+    reopenAgent(reopen.dataset.reopen);
+    return;
+  }
+  if (e.target.closest("a")) return;
+  const card = e.target.closest(".card[data-agent]");
+  if (card) location.hash = hashFor({ view: "agent", id: card.dataset.agent, tab: "conversation" });
 });
 
 let dirListing = null;

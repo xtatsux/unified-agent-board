@@ -180,7 +180,7 @@ export function createApp(deps: AppDeps) {
         return send(res, 201, agentView(deps.agents.get(view.id) ?? view));
       }
 
-      const m = url.pathname.match(/^\/api\/agents\/([^/]+)(\/(input|approve|cancel|complete))?$/);
+      const m = url.pathname.match(/^\/api\/agents\/([^/]+)(\/(input|approve|cancel|complete|reopen))?$/);
       if (m) {
         const id = m[1] as string;
         const action = m[3];
@@ -202,8 +202,16 @@ export function createApp(deps: AppDeps) {
           return send(res, 204, null);
         }
         if (action === "complete" && req.method === "POST") {
-          deps.agents.stop(id);
+          deps.agents.complete(id);
           return send(res, 204, null);
+        }
+        if (action === "reopen" && req.method === "POST") {
+          const { command, args, mode } = commandFor(view.source === "coco" ? "coco" : "claude");
+          try {
+            return send(res, 200, agentView(deps.agents.reopen(id, { command, args, mode })));
+          } catch (e) {
+            return send(res, 409, { error: (e as Error).message });
+          }
         }
         if (action === "cancel" && req.method === "POST") {
           deps.agents.cancel(id);

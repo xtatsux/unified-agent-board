@@ -71,6 +71,17 @@ const COLUMNS = [
   ["done", "完了"],
 ];
 
+export function reopenLabel(a) {
+  if (a.status === "done") return a.completedAt ? "完了を戻す" : "再開";
+  if (a.status === "error") return "再開";
+  return null;
+}
+
+export function renderToast(toast) {
+  if (!toast) return "";
+  return `<span class="toast-msg">${esc(toast.message)}</span><button data-undo="${esc(toast.agentId)}">元に戻す</button><button class="toast-close" data-toast-close aria-label="閉じる">×</button>`;
+}
+
 function renderCard(a, now) {
   const tool = a.lastTool
     ? `<div class="tool-line ${a.lastTool.status === "in_progress" ? "live" : ""}"><span class="mono">${esc(a.lastTool.title)}</span>${a.lastTool.status === "in_progress" ? ` <span class="muted">${esc(formatElapsed(now - a.lastTool.startedAt))}</span>` : ""}</div>`
@@ -84,11 +95,13 @@ function renderCard(a, now) {
         : a.section === "working"
           ? `<div class="foot muted">${esc(STATUS_LABEL[a.status] ?? a.status)}${a.turnStartedAt ? " " + esc(formatElapsed(now - a.turnStartedAt)) : ""}</div>`
           : "";
-  return `<a class="card" href="#/agents/${esc(a.id)}" data-agent="${esc(a.id)}">
-    <div class="card-title">${esc(cardTitle(a))}</div>
+  const label = reopenLabel(a);
+  const action = label ? `<div class="card-actions"><button class="reopen" data-reopen="${esc(a.id)}">${esc(label === "完了を戻す" ? "戻す" : label)}</button></div>` : "";
+  return `<div class="card" data-agent="${esc(a.id)}">
+    <a class="card-title" href="#/agents/${esc(a.id)}">${esc(cardTitle(a))}</a>
     <div class="card-proj"><span class="dot" style="background:${projectColor(a.project.name)}"></span>${esc(a.project.name)}</div>
-    ${tool}${plan}${footer}
-  </a>`;
+    ${tool}${plan}${footer}${action}
+  </div>`;
 }
 
 export function renderBoard(overview, now, opts = {}) {

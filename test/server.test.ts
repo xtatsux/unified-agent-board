@@ -60,7 +60,7 @@ test("登録されていないプロジェクトへのエージェント起動�
 
 const view = (over: Partial<AgentView>): AgentView => ({
   id: "x", name: "x", cwd: "/", role: "worker", source: "claude", status: "idle", sessionId: "s", approvals: [], transcript: [],
-  title: null, plan: [], usage: null, model: null, mode: null, turns: 0, turnStartedAt: null, lastTurnEndedAt: null, createdAt: 0,
+  title: null, plan: [], usage: null, model: null, mode: null, turns: 0, turnStartedAt: null, lastTurnEndedAt: null, completedAt: null, createdAt: 0,
   exitCode: undefined, lastActivityAt: 0, ...over,
 });
 
@@ -234,6 +234,58 @@ test("隠しディレクトリは hidden=1 のときだけ出る", async () => {
     assert.equal(plain.dirs.some((d) => d.name === ".secret"), false);
     const withHidden = (await (await fetch(`${base}/api/fs/dirs?path=${q}&hidden=1`, { headers: auth })).json()) as { dirs: { name: string }[] };
     assert.equal(withHidden.dirs.some((d) => d.name === ".secret"), true);
+  } finally {
+    await close();
+  }
+});
+
+test("完了を戻す API は、同じエージェントを指示待ちに戻し、完了時刻を消す", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const a = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "worker", name: "undo" }) })).json()) as { id: string };
+    await agents.ready(a.id);
+    await agents.prompt(a.id, "hello");
+    await fetch(`${base}/api/agents/${a.id}/complete`, { method: "POST", headers: auth });
+    const done = (await (await fetch(`${base}/api/agents/${a.id}`, { headers: auth })).json()) as { section: string; completedAt: number | null };
+    assert.equal(done.section, "done");
+    assert.ok(done.completedAt);
+
+    const res = await fetch(`${base}/api/agents/${a.id}/reopen`, { method: "POST", headers: auth });
+    assert.equal(res.status, 200);
+    const reopened = (await res.json()) as { id: string; status: string };
+    assert.equal(reopened.id, a.id);
+    await agents.ready(a.id);
+    const back = (await (await fetch(`${base}/api/agents/${a.id}`, { headers: auth })).json()) as { section: string; reason: string; completedAt: number | null; status: string };
+    assert.equal(back.status, "idle");
+    assert.equal(back.completedAt, null);
+    assert.equal(back.section, "needs_you");
+    assert.equal(back.reason, "you: 指示待ち");
+    await agents.shutdown();
+  } finally {
+    await close();
+  }
+});
+
+test("存在しないエージェントの再開は 404", async () => {
+  const { base, close } = await setup();
+  try {
+    assert.equal((await fetch(`${base}/api/agents/nope/reopen`, { method: "POST", headers: auth })).status, 404);
+  } finally {
+    await close();
+  }
+});
+
+test("overview のカードに完了時刻が含まれる（完了列の「戻す」に使う）", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const a = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "worker", name: "c" }) })).json()) as { id: string };
+    await agents.ready(a.id);
+    await fetch(`${base}/api/agents/${a.id}/complete`, { method: "POST", headers: auth });
+    const ov = (await (await fetch(`${base}/api/overview`, { headers: auth })).json()) as { agents: { completedAt: number | null }[] }[];
+    assert.ok(ov[0]!.agents[0]!.completedAt);
+    await agents.shutdown();
   } finally {
     await close();
   }
