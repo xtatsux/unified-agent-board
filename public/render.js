@@ -211,3 +211,27 @@ export function renderStatusBar(a, now) {
   if (a.turnStartedAt) parts.push(`今のターン ${esc(formatElapsed(now - a.turnStartedAt))}`);
   return parts.join(` <span class="sep">¦</span> `);
 }
+
+export function renderDirCrumbs(path) {
+  const parts = String(path).split("/").filter(Boolean);
+  const crumbs = [`<a href="#" class="crumb-link" data-dir="/">/</a>`];
+  let acc = "";
+  for (const part of parts) {
+    acc += `/${part}`;
+    crumbs.push(`<a href="#" class="crumb-link" data-dir="${esc(acc)}">${esc(part)}</a>`);
+  }
+  return crumbs.join('<span class="muted">›</span>');
+}
+
+export function renderDirBrowser(listing) {
+  const up = listing.parent ? `<a href="#" class="dir up" data-dir="${esc(listing.parent)}">↑ 上へ</a>` : "";
+  const rows = listing.dirs
+    .map((d) => {
+      const badges = `${d.isGit ? '<span class="badge-git">git</span>' : ""}${d.registered ? '<span class="badge-reg">登録済み</span>' : ""}`;
+      return `<a href="#" class="dir" data-dir="${esc(d.path)}"><span class="folder">📁</span><span class="dir-name">${esc(d.name)}</span>${badges}</a>`;
+    })
+    .join("");
+  const empty = listing.dirs.length === 0 ? `<div class="muted pad">フォルダはありません</div>` : "";
+  const note = listing.truncated ? `<div class="muted pad">一部のみ表示しています</div>` : "";
+  return `${up}${rows}${empty}${note}`;
+}

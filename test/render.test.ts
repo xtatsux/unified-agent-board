@@ -153,3 +153,50 @@ test("ステータスバーはモデル・モード・実行中ツールを出�
 test("エージェント未選択のステータスバーは空でも壊れない", () => {
   assert.equal(typeof r.renderStatusBar(null, NOW), "string");
 });
+
+const listing = (over: object = {}) => ({
+  path: "/Users/me/work",
+  parent: "/Users/me",
+  truncated: false,
+  dirs: [
+    { name: "alpha", path: "/Users/me/work/alpha", isGit: true, registered: false },
+    { name: "beta", path: "/Users/me/work/beta", isGit: false, registered: true },
+  ],
+  ...over,
+});
+
+test("ディレクトリ選択は、現在のパスと上へ戻る操作と各フォルダを出す", () => {
+  const html = r.renderDirBrowser(listing());
+  assert.match(html, /data-dir="\/Users\/me"[^>]*>[^<]*上へ/);
+  assert.match(html, /data-dir="\/Users\/me\/work\/alpha"/);
+  assert.match(html, /data-dir="\/Users\/me\/work\/beta"/);
+});
+
+test("git リポジトリには印が付き、登録済みは登録済みと表示する", () => {
+  const html = r.renderDirBrowser(listing());
+  assert.match(html, /alpha[\s\S]*?git/);
+  assert.match(html, /beta[\s\S]*?登録済み/);
+});
+
+test("ルートでは上へ戻る操作を出さない", () => {
+  assert.doesNotMatch(r.renderDirBrowser(listing({ parent: null, path: "/" })), /上へ/);
+});
+
+test("サブフォルダがないときと、打ち切られたときの案内を出す", () => {
+  assert.match(r.renderDirBrowser(listing({ dirs: [] })), /フォルダはありません/);
+  assert.match(r.renderDirBrowser(listing({ truncated: true })), /一部のみ/);
+});
+
+test("フォルダ名・パスは無害化される", () => {
+  const html = r.renderDirBrowser(listing({ dirs: [{ name: "<img src=x onerror=1>", path: '/x"><script>', isGit: false, registered: false }] }));
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.doesNotMatch(html, /<script>/);
+});
+
+test("パンくずは各階層に移動できる", () => {
+  const html = r.renderDirCrumbs("/Users/me/work");
+  assert.match(html, /data-dir="\/"/);
+  assert.match(html, /data-dir="\/Users"/);
+  assert.match(html, /data-dir="\/Users\/me"/);
+  assert.match(html, /data-dir="\/Users\/me\/work"/);
+});

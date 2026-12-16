@@ -193,3 +193,48 @@ test("プロジェクトの git 状態と diff を返す", async () => {
     await close();
   }
 });
+
+test("ディレクトリ一覧 API はトークン必須で、登録済みの印と親を返す", async () => {
+  const { base, project, close } = await setup();
+  try {
+    const parent = join(project, "..");
+    const q = encodeURIComponent(parent);
+    assert.equal((await fetch(`${base}/api/fs/dirs?path=${q}`)).status, 401);
+
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const res = await fetch(`${base}/api/fs/dirs?path=${q}`, { headers: auth });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { dirs: { name: string; registered: boolean }[]; parent: string | null };
+    const entry = body.dirs.find((d) => d.name === "webapp");
+    assert.equal(entry?.registered, true);
+    assert.ok(body.parent);
+  } finally {
+    await close();
+  }
+});
+
+test("パス省略時はホームディレクトリを返し、不正なパスは 400", async () => {
+  const { base, close } = await setup();
+  try {
+    const home = (await (await fetch(`${base}/api/fs/dirs`, { headers: auth })).json()) as { path: string };
+    assert.equal(home.path, (await import("node:os")).homedir());
+    assert.equal((await fetch(`${base}/api/fs/dirs?path=relative`, { headers: auth })).status, 400);
+    assert.equal((await fetch(`${base}/api/fs/dirs?path=${encodeURIComponent("/no/such/dir/xyz")}`, { headers: auth })).status, 400);
+  } finally {
+    await close();
+  }
+});
+
+test("隠しディレクトリは hidden=1 のときだけ出る", async () => {
+  const { base, project, close } = await setup();
+  try {
+    mkdirSync(join(project, ".secret"));
+    const q = encodeURIComponent(project);
+    const plain = (await (await fetch(`${base}/api/fs/dirs?path=${q}`, { headers: auth })).json()) as { dirs: { name: string }[] };
+    assert.equal(plain.dirs.some((d) => d.name === ".secret"), false);
+    const withHidden = (await (await fetch(`${base}/api/fs/dirs?path=${q}&hidden=1`, { headers: auth })).json()) as { dirs: { name: string }[] };
+    assert.equal(withHidden.dirs.some((d) => d.name === ".secret"), true);
+  } finally {
+    await close();
+  }
+});

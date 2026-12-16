@@ -1,4 +1,4 @@
-import { renderInbox, renderTree, renderBoard, renderConversation, renderGitDiff, renderTimeline, renderStatusBar, setIfChanged } from "/render.js";
+import { renderInbox, renderTree, renderBoard, renderConversation, renderGitDiff, renderTimeline, renderStatusBar, renderDirBrowser, renderDirCrumbs, setIfChanged } from "/render.js";
 import { parseHash, hashFor } from "/route.js";
 
 const $ = (id) => document.getElementById(id);
@@ -208,13 +208,61 @@ $("complete").addEventListener("click", async () => {
   refreshOverview();
 });
 
-$("addProj").addEventListener("click", async () => {
+let dirListing = null;
+
+async function loadDir(path) {
+  const q = new URLSearchParams();
+  if (path) q.set("path", path);
+  if ($("dirHidden").checked) q.set("hidden", "1");
   try {
-    await post("/api/projects", { path: $("newPath").value });
-    $("newPath").value = "";
+    dirListing = await api(`/api/fs/dirs?${q}`);
+    $("dirErr").textContent = "";
+  } catch (err) {
+    $("dirErr").textContent = err.message;
+    return;
+  }
+  $("dirPath").value = dirListing.path;
+  setIfChanged($("dirCrumbs"), renderDirCrumbs(dirListing.path));
+  setIfChanged($("dirList"), renderDirBrowser(dirListing));
+  const alreadyRegistered = overview.some((p) => p.path === dirListing.path);
+  $("dirRegister").disabled = alreadyRegistered;
+  $("dirRegister").textContent = alreadyRegistered ? "登録済みです" : "このフォルダを登録";
+}
+
+function openDirModal() {
+  $("dirModal").hidden = false;
+  loadDir(dirListing ? dirListing.path : "");
+  $("dirPath").focus();
+}
+function closeDirModal() {
+  $("dirModal").hidden = true;
+}
+
+$("openAdd").addEventListener("click", openDirModal);
+$("dirCancel").addEventListener("click", closeDirModal);
+$("dirModal").addEventListener("click", (e) => { if (e.target === $("dirModal")) closeDirModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("dirModal").hidden) closeDirModal(); });
+$("dirHidden").addEventListener("change", () => loadDir($("dirPath").value));
+$("dirPath").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) loadDir($("dirPath").value.trim()); });
+$("dirModal").addEventListener("click", (e) => {
+  const link = e.target.closest("[data-dir]");
+  if (!link) return;
+  e.preventDefault();
+  loadDir(link.dataset.dir);
+});
+$("dirRegister").addEventListener("click", async () => {
+  if (!dirListing) return;
+  $("dirRegister").disabled = true;
+  try {
+    const p = await post("/api/projects", { path: dirListing.path });
+    selectedProject = p.path;
+    closeDirModal();
+    if (route.view !== "board") location.hash = "#/";
     showError(null);
   } catch (err) {
-    showError(err);
+    $("dirErr").textContent = err.message;
+    $("dirRegister").disabled = false;
+    return;
   }
   refreshOverview();
 });

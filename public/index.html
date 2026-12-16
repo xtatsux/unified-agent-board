@@ -12,13 +12,9 @@
     <a class="nav" id="navBoard" href="#/">一覧</a>
     <div class="section-title"><span>要対応</span><span class="badge" id="inboxCount" hidden></span></div>
     <div id="inbox"></div>
-    <div class="section-title"><span>プロジェクト</span></div>
+    <div class="section-title"><span>プロジェクト</span><button class="icon-btn" id="openAdd" title="プロジェクトを追加" aria-label="プロジェクトを追加">＋</button></div>
     <div id="tree"></div>
-    <div class="add">
-      <input id="newPath" placeholder="/プロジェクトの絶対パス">
-      <button id="addProj" style="margin-top:6px">登録</button>
-      <div class="err" id="err"></div>
-    </div>
+    <div class="err" id="err"></div>
   </aside>
   <main class="main" id="main">
     <section id="boardView"><div class="board" id="board"></div></section>
@@ -43,6 +39,23 @@
   <aside class="timeline" id="timeline"></aside>
 </div>
 <div class="statusbar" id="statusbar"></div>
+<div class="overlay" id="dirModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="プロジェクトを追加">
+    <h2>プロジェクトを追加</h2>
+    <div class="muted">エージェントを動かすディレクトリを選びます。</div>
+    <div class="crumbs" id="dirCrumbs"></div>
+    <div class="pathrow">
+      <input id="dirPath" placeholder="/絶対パス（Enter で移動）" autocomplete="off">
+      <label class="hiddenopt"><input type="checkbox" id="dirHidden"> 隠しフォルダ</label>
+    </div>
+    <div class="dirlist" id="dirList"></div>
+    <div class="err" id="dirErr"></div>
+    <div class="modal-actions">
+      <button id="dirCancel">キャンセル</button>
+      <button class="primary" id="dirRegister">このフォルダを登録</button>
+    </div>
+  </div>
+</div>
 <script type="module" src="/app.js"></script>
 </body>
 </html>

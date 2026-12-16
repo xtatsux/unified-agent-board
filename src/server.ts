@@ -1,11 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, type AgentState, type Section } from "./classify.ts";
 import type { AgentManager, AgentView, Role } from "./acp-agent.ts";
 import { createTtlCache } from "./cache.ts";
+import { listDirs } from "./fs-browse.ts";
 import { readDiff, readRepo } from "./git.ts";
 import { listClaudeSessions } from "./history.ts";
 import type { Registry } from "./registry.ts";
@@ -122,6 +124,18 @@ export function createApp(deps: AppDeps) {
       if (!authorized(req)) return send(res, 401, { error: "unauthorized" });
 
       if (url.pathname === "/api/overview" && req.method === "GET") return send(res, 200, overview());
+
+      if (url.pathname === "/api/fs/dirs" && req.method === "GET") {
+        try {
+          const listing = await listDirs(url.searchParams.get("path") || homedir(), {
+            registered: deps.registry.list().map((p) => p.path),
+            showHidden: url.searchParams.get("hidden") === "1",
+          });
+          return send(res, 200, listing);
+        } catch (e) {
+          return send(res, 400, { error: (e as Error).message });
+        }
+      }
 
       if (req.method === "GET" && /^\/api\/projects\/(git|diff|sessions)$/.test(url.pathname)) {
         const path = registered(url.searchParams.get("path"));
