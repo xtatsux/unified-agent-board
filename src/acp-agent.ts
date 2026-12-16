@@ -26,6 +26,7 @@ export type Entry = TextEntry | ToolEntry;
 export type PlanItem = { content: string; status: string; priority: string };
 
 export const MAX_TRANSCRIPT = 500;
+export const NOT_LIVE = "このエージェントは停止しています。「再開」してから指示を送ってください";
 const MAX_TOOL_TEXT = 4000;
 const MAX_DIFF_TEXT = 100_000;
 const TITLE_LENGTH = 80;
@@ -71,6 +72,7 @@ export type AgentManager = {
   complete(id: string): void;
   reopen(id: string, launch: LaunchOptions): AgentView;
   pid(id: string): number | undefined;
+  isLive(id: string): boolean;
   shutdown(): Promise<void>;
   ready(id: string): Promise<void>;
   prompt(id: string, text: string): Promise<void>;
@@ -366,8 +368,10 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
     async prompt(id, text) {
       const a = agents.get(id);
       if (!a) throw new Error("agent not found");
+      if (!a.child) throw new Error(NOT_LIVE);
       await a.init;
       if (!a.view.sessionId) throw new Error("agent not ready");
+      if (exited(a.child)) throw new Error(NOT_LIVE);
       pushEntry(a.view, { kind: "user", text });
       if (a.view.title === null) a.view.title = text.replace(/\s+/g, " ").trim().slice(0, TITLE_LENGTH) || null;
       a.view.status = "working";
@@ -421,6 +425,11 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
 
     pid(id) {
       return agents.get(id)?.child?.pid;
+    },
+
+    isLive(id) {
+      const a = agents.get(id);
+      return !!a?.child && !exited(a.child);
     },
 
     async shutdown() {

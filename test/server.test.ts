@@ -290,3 +290,22 @@ test("overview のカードに完了時刻が含まれる（完了列の「戻�
     await close();
   }
 });
+
+test("停止しているエージェントへの送信は 409 で、画面用に live=false を返す", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const a = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "worker", name: "stopped" }) })).json()) as { id: string };
+    await agents.ready(a.id);
+    const live = (await (await fetch(`${base}/api/agents/${a.id}`, { headers: auth })).json()) as { live: boolean };
+    assert.equal(live.live, true);
+    await agents.shutdown();
+    const res = await fetch(`${base}/api/agents/${a.id}/input`, { method: "POST", headers: auth, body: JSON.stringify({ text: "x" }) });
+    assert.equal(res.status, 409);
+    assert.match(((await res.json()) as { error: string }).error, /再開/);
+    const after = (await (await fetch(`${base}/api/agents/${a.id}`, { headers: auth })).json()) as { live: boolean };
+    assert.equal(after.live, false);
+  } finally {
+    await close();
+  }
+});

@@ -146,11 +146,11 @@ async function refreshDetail() {
   $("crumb").textContent = `${card ? card.project.name : ""} / ${a.title || a.name}`;
   const finished = a.status === "done" || a.status === "starting" || a.status === "error";
   const reopenText = reopenLabel(a);
-  $("composer").hidden = a.status === "done" || a.status === "starting";
+  $("composer").hidden = !a.live || a.status === "starting";
   $("complete").hidden = a.status === "done";
   $("cancel").hidden = finished;
-  $("reopen").hidden = !reopenText;
-  if (reopenText) $("reopen").textContent = reopenText;
+  $("reopen").hidden = !reopenText && a.live;
+  $("reopen").textContent = reopenText ?? "再開";
   const body = $("agentBody");
   const scroller = $("main");
   const nearBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;

@@ -326,3 +326,42 @@ test("初期化に失敗したときも、起動したプロセスは終了さ�
   assert.equal(m.get(a.id)?.status, "error");
   await waitFor(() => !alive(pid), 3000);
 });
+
+test("復元された（プロセスのない）エージェントへの送信は、落ちずに再開を促すエラーになる", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uab-restored-"));
+  const store = createStore(dir);
+  for (const status of ["error", "done", "idle"] as const) {
+    store.save({
+      id: `r-${status}`, name: "n", cwd: process.cwd(), role: "worker", source: "claude", status, sessionId: "s", approvals: [],
+      transcript: [{ kind: "user", text: "hi" }], title: "hi", plan: [], usage: null, model: null, mode: null, turns: 1,
+      turnStartedAt: null, lastTurnEndedAt: 1, completedAt: null, createdAt: 1, exitCode: 0, lastActivityAt: 1,
+    });
+  }
+  const m = createAgentManager({ store: createStore(dir) });
+  for (const status of ["error", "done", "idle"]) {
+    const id = `r-${status}`;
+    await assert.rejects(m.prompt(id, "hello"), /再開/, `${status} の復元エージェント`);
+    const v = m.get(id)!;
+    assert.equal(v.transcript.filter((e) => e.kind === "user" && e.text === "hello").length, 0, "送れなかった指示は会話に残さない");
+    assert.equal(v.transcript.some((e) => e.kind === "system" && e.text.includes("Cannot read")), false);
+  }
+});
+
+test("復元されたエージェントは、エラーで止まっていたものも「再開」が必要な状態になる", () => {
+  const dir = mkdtempSync(join(tmpdir(), "uab-restored2-"));
+  createStore(dir).save({
+    id: "r1", name: "n", cwd: process.cwd(), role: "worker", source: "claude", status: "error", sessionId: "s", approvals: [],
+    transcript: [], title: null, plan: [], usage: null, model: null, mode: null, turns: 1,
+    turnStartedAt: null, lastTurnEndedAt: 1, completedAt: null, createdAt: 1, exitCode: 0, lastActivityAt: 1,
+  });
+  const m = createAgentManager({ store: createStore(dir) });
+  assert.equal(m.isLive("r1"), false);
+});
+
+test("動いているエージェントは isLive が真", async () => {
+  const m = createAgentManager();
+  const a = await start(m, "auto");
+  assert.equal(m.isLive(a.id), true);
+  await m.shutdown();
+  assert.equal(m.isLive(a.id), false);
+});

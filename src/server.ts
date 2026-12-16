@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, type AgentState, type Section } from "./classify.ts";
-import type { AgentManager, AgentView, Role } from "./acp-agent.ts";
+import { NOT_LIVE, type AgentManager, type AgentView, type Role } from "./acp-agent.ts";
 import { createTtlCache } from "./cache.ts";
 import { listDirs } from "./fs-browse.ts";
 import { readDiff, readRepo } from "./git.ts";
@@ -58,7 +58,7 @@ export function createApp(deps: AppDeps) {
       ? { command: deps.claudeCommand, args: deps.claudeArgs ?? [], mode: "default" }
       : { command: deps.cocoCommand ?? "cortex", args: ["acp", "serve"], mode: "standard" };
 
-  const agentView = (v: AgentView) => ({ ...v, ...toSection(v) });
+  const agentView = (v: AgentView) => ({ ...v, ...toSection(v), live: deps.agents.isLive(v.id) });
 
   const card = (v: AgentView) => {
     const { transcript, plan, ...rest } = v;
@@ -67,6 +67,7 @@ export function createApp(deps: AppDeps) {
     return {
       ...rest,
       ...toSection(v),
+      live: deps.agents.isLive(v.id),
       toolCount: tools.length,
       planDone: plan.filter((p) => p.status === "completed").length,
       planTotal: plan.length,
@@ -187,6 +188,7 @@ export function createApp(deps: AppDeps) {
         const view = deps.agents.get(id);
         if (!view) return send(res, 404, { error: "agent not found" });
         if (action === "input" && req.method === "POST") {
+          if (!deps.agents.isLive(id) && view.status !== "starting") return send(res, 409, { error: NOT_LIVE });
           const body = await readBody(req);
           fireAndForget(deps.agents.prompt(id, String(body.text ?? "")));
           return send(res, 202, null);
