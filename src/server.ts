@@ -1,0 +1,178 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { classify, type AgentState, type Section } from "./classify.ts";
+import type { AgentManager, AgentView, Role } from "./acp-agent.ts";
+import { readRepo } from "./git.ts";
+import { listClaudeSessions } from "./history.ts";
+import type { Registry } from "./registry.ts";
+
+export type AppDeps = {
+  token: string;
+  registry: Registry;
+  agents: AgentManager;
+  claudeProjectsRoot: string;
+  claudeCommand: string;
+  claudeArgs?: string[];
+  cocoCommand?: string;
+};
+
+export type Source = "claude" | "coco";
+
+const CHIEF_PROMPT =
+  "あなたはこのプロジェクトの chief-of-staff です。作業は自分では抱え込まず、状況の把握と指示の整理を担当してください。";
+
+const publicDir = join(dirname(fileURLToPath(import.meta.url)), "..", "public");
+
+export function toSection(v: AgentView): { section: Section; reason: string } {
+  const pending = v.approvals[0];
+  if (pending) return { section: "needs_you", reason: `you: 承認 — ${pending.title}` };
+  const state = (v.status === "starting" ? "idle" : v.status) as AgentState;
+  return classify({ id: v.id, name: v.name, state, waiting: null, reviewDecision: null });
+}
+
+export function createApp(deps: AppDeps) {
+  const tokenBuf = Buffer.from(deps.token);
+
+  const authorized = (req: IncomingMessage) => {
+    const got = req.headers["x-uab-token"];
+    if (typeof got !== "string") return false;
+    const buf = Buffer.from(got);
+    return buf.length === tokenBuf.length && timingSafeEqual(buf, tokenBuf);
+  };
+
+  const commandFor = (source: Source) =>
+    source === "claude"
+      ? { command: deps.claudeCommand, args: deps.claudeArgs ?? [], mode: "default" }
+      : { command: deps.cocoCommand ?? "cortex", args: ["acp", "serve"], mode: "standard" };
+
+  const agentView = (v: AgentView) => ({ ...v, ...toSection(v) });
+
+  const overview = async () =>
+    Promise.all(
+      deps.registry.list().map(async (p) => {
+        const repo = await readRepo(p.path).catch(() => null);
+        const agents = deps.agents.list().filter((a) => a.cwd === p.path).map(agentView);
+        return { ...p, repo, agents, sessions: listClaudeSessions(deps.claudeProjectsRoot, p.path).slice(0, 20) };
+      }),
+    );
+
+  const readBody = (req: IncomingMessage) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      let data = "";
+      req.on("data", (c: Buffer) => {
+        data += c.toString("utf8");
+        if (data.length > 1_000_000) reject(new Error("body too large"));
+      });
+      req.on("end", () => {
+        try {
+          resolve(data ? JSON.parse(data) : {});
+        } catch (e) {
+          reject(e);
+        }
+      });
+      req.on("error", reject);
+    });
+
+  const send = (res: ServerResponse, status: number, body: unknown) => {
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+    res.end(body === null ? undefined : JSON.stringify(body));
+  };
+
+  const fireAndForget = (p: Promise<unknown>) => {
+    p.catch(() => {});
+  };
+
+  return createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    try {
+      if (url.pathname === "/" && req.method === "GET") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(readFileSync(join(publicDir, "index.html")));
+        return;
+      }
+      if (url.pathname === "/render.js" && req.method === "GET") {
+        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
+        res.end(readFileSync(join(publicDir, "render.js")));
+        return;
+      }
+      if (!url.pathname.startsWith("/api/")) return send(res, 404, { error: "not found" });
+      if (!authorized(req)) return send(res, 401, { error: "unauthorized" });
+
+      if (url.pathname === "/api/overview" && req.method === "GET") return send(res, 200, await overview());
+
+      if (url.pathname === "/api/projects" && req.method === "GET") return send(res, 200, deps.registry.list());
+
+      if (url.pathname === "/api/projects" && req.method === "POST") {
+        const body = await readBody(req);
+        try {
+          return send(res, 201, deps.registry.add(String(body.path ?? "")));
+        } catch (e) {
+          return send(res, 400, { error: (e as Error).message });
+        }
+      }
+
+      if (url.pathname === "/api/projects" && req.method === "DELETE") {
+        const body = await readBody(req);
+        deps.registry.remove(String(body.path ?? ""));
+        return send(res, 204, null);
+      }
+
+      if (url.pathname === "/api/agents" && req.method === "POST") {
+        const body = await readBody(req);
+        const projectPath = String(body.projectPath ?? "");
+        if (!deps.registry.list().some((p) => p.path === projectPath)) {
+          return send(res, 404, { error: "project not registered" });
+        }
+        const role: Role = body.role === "chief" ? "chief" : "worker";
+        const source: Source = body.source === "coco" ? "coco" : "claude";
+        const name = String(body.name || role);
+        const existing = deps.agents.list().find((a) => a.status === "starting" && a.cwd === projectPath && a.source === source && a.role === role && a.name === name);
+        if (existing) return send(res, 201, agentView(existing));
+        const { command, args, mode } = commandFor(source);
+        const view = deps.agents.start({ name, source, cwd: projectPath, command, args, role, mode });
+        const prompt = typeof body.prompt === "string" ? body.prompt : "";
+        if (prompt) fireAndForget(deps.agents.prompt(view.id, role === "chief" ? `${CHIEF_PROMPT}\n\n${prompt}` : prompt));
+        return send(res, 201, agentView(deps.agents.get(view.id) ?? view));
+      }
+
+      const m = url.pathname.match(/^\/api\/agents\/([^/]+)(\/(input|approve|cancel))?$/);
+      if (m) {
+        const id = m[1] as string;
+        const action = m[3];
+        const view = deps.agents.get(id);
+        if (!view) return send(res, 404, { error: "agent not found" });
+        if (action === "input" && req.method === "POST") {
+          const body = await readBody(req);
+          fireAndForget(deps.agents.prompt(id, String(body.text ?? "")));
+          return send(res, 202, null);
+        }
+        if (action === "approve" && req.method === "POST") {
+          const body = await readBody(req);
+          const optionId = body.optionId === null || body.optionId === undefined ? null : String(body.optionId);
+          try {
+            deps.agents.approve(id, Number(body.requestId), optionId);
+          } catch (e) {
+            return send(res, 404, { error: (e as Error).message });
+          }
+          return send(res, 204, null);
+        }
+        if (action === "cancel" && req.method === "POST") {
+          deps.agents.cancel(id);
+          return send(res, 204, null);
+        }
+        if (!action && req.method === "GET") return send(res, 200, agentView(view));
+        if (!action && req.method === "DELETE") {
+          deps.agents.stop(id);
+          return send(res, 204, null);
+        }
+      }
+
+      return send(res, 404, { error: "not found" });
+    } catch (e) {
+      return send(res, 500, { error: (e as Error).message });
+    }
+  });
+}
