@@ -60,7 +60,7 @@ test("登録されていないプロジェクトへのエージェント起動�
 
 const view = (over: Partial<AgentView>): AgentView => ({
   id: "x", name: "x", cwd: "/", role: "worker", source: "claude", status: "idle", sessionId: "s", approvals: [], transcript: [],
-  title: null, plan: [], usage: null, model: null, mode: null, turns: 0, turnStartedAt: null, lastTurnEndedAt: null, completedAt: null, createdAt: 0,
+  title: null, plan: [], usage: null, model: null, mode: null, turns: 0, turnStartedAt: null, lastTurnEndedAt: null, completedAt: null, parentId: null, createdAt: 0,
   exitCode: undefined, lastActivityAt: 0, ...over,
 });
 

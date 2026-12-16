@@ -334,7 +334,7 @@ test("復元された（プロセスのない）エージェントへの送信�
     store.save({
       id: `r-${status}`, name: "n", cwd: process.cwd(), role: "worker", source: "claude", status, sessionId: "s", approvals: [],
       transcript: [{ kind: "user", text: "hi" }], title: "hi", plan: [], usage: null, model: null, mode: null, turns: 1,
-      turnStartedAt: null, lastTurnEndedAt: 1, completedAt: null, createdAt: 1, exitCode: 0, lastActivityAt: 1,
+      turnStartedAt: null, lastTurnEndedAt: 1, completedAt: null, parentId: null, createdAt: 1, exitCode: 0, lastActivityAt: 1,
     });
   }
   const m = createAgentManager({ store: createStore(dir) });
@@ -352,7 +352,7 @@ test("復元されたエージェントは、エラーで止まっていたも�
   createStore(dir).save({
     id: "r1", name: "n", cwd: process.cwd(), role: "worker", source: "claude", status: "error", sessionId: "s", approvals: [],
     transcript: [], title: null, plan: [], usage: null, model: null, mode: null, turns: 1,
-    turnStartedAt: null, lastTurnEndedAt: 1, completedAt: null, createdAt: 1, exitCode: 0, lastActivityAt: 1,
+    turnStartedAt: null, lastTurnEndedAt: 1, completedAt: null, parentId: null, createdAt: 1, exitCode: 0, lastActivityAt: 1,
   });
   const m = createAgentManager({ store: createStore(dir) });
   assert.equal(m.isLive("r1"), false);
@@ -364,4 +364,60 @@ test("動いているエージェントは isLive が真", async () => {
   assert.equal(m.isLive(a.id), true);
   await m.shutdown();
   assert.equal(m.isLive(a.id), false);
+});
+
+const childOf = (m: ReturnType<typeof createAgentManager>, parentId: string | null, name: string, mode = "auto") =>
+  m.start({ name, source: "test", cwd: process.cwd(), command: process.execPath, args: [fake], role: "worker", mode, parentId });
+
+test("子は親の ID を記録する", async () => {
+  const m = createAgentManager();
+  const parent = await start(m, "auto");
+  const child = childOf(m, parent.id, "kid");
+  assert.equal(child.parentId, parent.id);
+  await m.ready(child.id);
+  m.stop(child.id);
+  m.stop(parent.id);
+});
+
+test("子が応答を終えると、親の会話に通知が届く（親が待機中なら即時）", async () => {
+  const m = createAgentManager();
+  const parent = await start(m, "auto");
+  const child = childOf(m, parent.id, "kid");
+  await m.ready(child.id);
+  await m.prompt(child.id, "hi");
+  await waitFor(() => m.get(parent.id)!.transcript.some((e) => e.kind === "user" && e.text.includes("子エージェント「kid」")));
+  const note = m.get(parent.id)!.transcript.find((e) => e.kind === "user" && e.text.includes("子エージェント「kid」"))!;
+  assert.ok(note.text.includes("echo:hi"), "通知に子の最後の応答を含む");
+  m.stop(child.id);
+  m.stop(parent.id);
+});
+
+test("親が作業中（承認待ち）の間の通知は保留され、親のターン終了後に届く", async () => {
+  const m = createAgentManager();
+  const parent = await start(m, "default");
+  const turn = m.prompt(parent.id, "NEEDS_APPROVAL");
+  await waitFor(() => m.get(parent.id)?.status === "blocked");
+  const child = childOf(m, parent.id, "late");
+  await m.ready(child.id);
+  await m.prompt(child.id, "hi");
+  assert.equal(m.get(parent.id)!.transcript.some((e) => e.text.includes("子エージェント「late」")), false, "まだ届かない");
+  const req = m.get(parent.id)!.approvals[0]!;
+  m.approve(parent.id, req.requestId, null);
+  await turn;
+  await waitFor(() => m.get(parent.id)!.transcript.some((e) => e.text.includes("子エージェント「late」")));
+  m.stop(child.id);
+  m.stop(parent.id);
+});
+
+test("親子は保存から復元しても保たれ、古い保存（parentId なし）は null になる", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uab-parent-"));
+  const first = createAgentManager({ store: createStore(dir), saveDelayMs: 5 });
+  const parent = await start(first, "auto");
+  const child = childOf(first, parent.id, "kid");
+  await first.ready(child.id);
+  await new Promise((r) => setTimeout(r, 60));
+  const second = createAgentManager({ store: createStore(dir) });
+  assert.equal(second.get(child.id)?.parentId, parent.id);
+  assert.equal(second.get(parent.id)?.parentId, null);
+  await first.shutdown();
 });

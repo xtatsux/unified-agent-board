@@ -50,12 +50,14 @@ export type AgentView = {
   turnStartedAt: number | null;
   lastTurnEndedAt: number | null;
   completedAt: number | null;
+  parentId: string | null;
   createdAt: number;
   exitCode: number | null | undefined;
   lastActivityAt: number;
 };
 
 export type StartOptions = {
+  parentId?: string | null;
   name: string;
   source: string;
   cwd: string;
@@ -93,6 +95,30 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
   const saveDelay = options.saveDelayMs ?? 500;
   const killGrace = options.killGraceMs ?? 2000;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingNotes = new Map<string, string[]>();
+
+  const lastAgentText = (v: AgentView) => {
+    for (let i = v.transcript.length - 1; i >= 0; i--) {
+      const e = v.transcript[i]!;
+      if (e.kind === "agent") return e.text;
+    }
+    return "";
+  };
+
+  const noticeFor = (child: AgentView) =>
+    `子エージェント「${child.name}」が応答を終えました。\n${lastAgentText(child).slice(0, 1000)}`;
+
+  const deliverNote = (parentId: string, text: string) => {
+    const parent = agents.get(parentId);
+    if (!parent) return;
+    if (parent.view.status === "idle" && parent.child && !exited(parent.child)) {
+      void runPrompt(parentId, text).catch(() => {});
+      return;
+    }
+    const queue = pendingNotes.get(parentId) ?? [];
+    queue.push(text);
+    pendingNotes.set(parentId, queue);
+  };
 
   const scheduleSave = (view: AgentView) => {
     if (!store || timers.has(view.id)) return;
@@ -115,7 +141,7 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
 
   for (const saved of store?.loadAll() ?? []) {
     const wasLive = saved.status !== "done" && saved.status !== "error";
-    const restored: AgentView = { ...saved, approvals: [], turnStartedAt: null, completedAt: saved.completedAt ?? null, exitCode: saved.exitCode ?? null };
+    const restored: AgentView = { ...saved, approvals: [], turnStartedAt: null, completedAt: saved.completedAt ?? null, parentId: saved.parentId ?? null, exitCode: saved.exitCode ?? null };
     if (wasLive) {
       restored.status = "done";
       restored.transcript = [...restored.transcript, { kind: "system", text: "サーバの再起動により、このエージェントは中断されました" }];
@@ -233,6 +259,40 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
 
   const get = (id: string) => agents.get(id)?.view;
 
+  const runPrompt = async (id: string, text: string): Promise<void> => {
+    const a = agents.get(id);
+    if (!a) throw new Error("agent not found");
+    if (!a.child) throw new Error(NOT_LIVE);
+    await a.init;
+    if (!a.view.sessionId) throw new Error("agent not ready");
+    if (exited(a.child)) throw new Error(NOT_LIVE);
+    pushEntry(a.view, { kind: "user", text });
+    if (a.view.title === null) a.view.title = text.replace(/\s+/g, " ").trim().slice(0, TITLE_LENGTH) || null;
+    a.view.status = "working";
+    a.view.turnStartedAt = Date.now();
+    touch(a.view);
+    try {
+      await a.rpc.request("session/prompt", { sessionId: a.view.sessionId, prompt: [{ type: "text", text }] });
+    } catch (e) {
+      pushEntry(a.view, { kind: "system", text: (e as Error).message });
+      a.view.status = "error";
+      a.view.turnStartedAt = null;
+      return;
+    }
+    a.view.turns += 1;
+    a.view.turnStartedAt = null;
+    a.view.lastTurnEndedAt = Date.now();
+    a.view.approvals = [];
+    if ((a.view.status as AgentStatus) !== "error" && (a.view.status as AgentStatus) !== "done") a.view.status = "idle";
+    touch(a.view);
+    const queued = pendingNotes.get(id);
+    if (queued?.length && a.view.status === "idle") {
+      pendingNotes.delete(id);
+      void runPrompt(id, queued.join("\n\n")).catch(() => {});
+    }
+    if (a.view.parentId) deliverNote(a.view.parentId, noticeFor(a.view));
+  };
+
   const exited = (child: ReturnType<typeof spawn>) => child.exitCode !== null || child.signalCode !== null;
 
   const terminate = (a: Internal): Promise<void> => {
@@ -325,6 +385,7 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
         turnStartedAt: null,
         lastTurnEndedAt: null,
         completedAt: null,
+        parentId: opts.parentId ?? null,
         createdAt: Date.now(),
         exitCode: undefined,
         lastActivityAt: Date.now(),
@@ -365,32 +426,8 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
       await a.init;
     },
 
-    async prompt(id, text) {
-      const a = agents.get(id);
-      if (!a) throw new Error("agent not found");
-      if (!a.child) throw new Error(NOT_LIVE);
-      await a.init;
-      if (!a.view.sessionId) throw new Error("agent not ready");
-      if (exited(a.child)) throw new Error(NOT_LIVE);
-      pushEntry(a.view, { kind: "user", text });
-      if (a.view.title === null) a.view.title = text.replace(/\s+/g, " ").trim().slice(0, TITLE_LENGTH) || null;
-      a.view.status = "working";
-      a.view.turnStartedAt = Date.now();
-      touch(a.view);
-      try {
-        await a.rpc.request("session/prompt", { sessionId: a.view.sessionId, prompt: [{ type: "text", text }] });
-      } catch (e) {
-        pushEntry(a.view, { kind: "system", text: (e as Error).message });
-        a.view.status = "error";
-        a.view.turnStartedAt = null;
-        return;
-      }
-      a.view.turns += 1;
-      a.view.turnStartedAt = null;
-      a.view.lastTurnEndedAt = Date.now();
-      a.view.approvals = [];
-      if ((a.view.status as AgentStatus) !== "error" && (a.view.status as AgentStatus) !== "done") a.view.status = "idle";
-      touch(a.view);
+    prompt(id, text) {
+      return runPrompt(id, text);
     },
 
     approve(id, requestId, optionId) {

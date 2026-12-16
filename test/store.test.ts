@@ -9,7 +9,7 @@ import { createAgentManager, type AgentView } from "../src/acp-agent.ts";
 const sample = (over: Partial<AgentView> = {}): AgentView => ({
   id: "a1", name: "n", cwd: "/p", role: "worker", source: "claude", status: "idle", sessionId: "s", approvals: [],
   transcript: [{ kind: "user", text: "hi" }], title: "hi", plan: [], usage: null, model: null, mode: null, turns: 1,
-  turnStartedAt: null, lastTurnEndedAt: 1, completedAt: null, createdAt: 1, exitCode: undefined, lastActivityAt: 1, ...over,
+  turnStartedAt: null, lastTurnEndedAt: 1, completedAt: null, parentId: null, createdAt: 1, exitCode: undefined, lastActivityAt: 1, ...over,
 });
 
 const dir = () => mkdtempSync(join(tmpdir(), "uab-store-"));
