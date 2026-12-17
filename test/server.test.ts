@@ -436,3 +436,19 @@ test("CoCo を chief として起動する要求は 400 で拒否し、プロセ
     await close();
   }
 });
+
+test("chief の指示は Herdr ではなくボードの MCP を使うよう明示する", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const a = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "chief", name: "prompt-check", prompt: "確認だけしてください" }) })).json()) as { id: string };
+    await agents.ready(a.id);
+    const user = agents.get(a.id)!.transcript.find((e) => e.kind === "user");
+    assert.ok(user && user.text.includes("spawn_agent"));
+    assert.match(user.text, /hc|herdr/i);
+    assert.match(user.text, /使わない|禁止/);
+    await agents.shutdown();
+  } finally {
+    await close();
+  }
+});

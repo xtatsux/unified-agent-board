@@ -27,6 +27,11 @@ export type PlanItem = { content: string; status: string; priority: string };
 
 export const MAX_TRANSCRIPT = 500;
 export const NOT_LIVE = "このエージェントは停止しています。「再開」してから指示を送ってください";
+
+const BOARD_ENV_EXCLUDE = /^(HC_TERMINAL_ID|HC_|HERDR_)/;
+export function boardProcessEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !BOARD_ENV_EXCLUDE.test(key)));
+}
 const MAX_TOOL_TEXT = 4000;
 const MAX_DIFF_TEXT = 100_000;
 const TITLE_LENGTH = 80;
@@ -313,7 +318,7 @@ export function createAgentManager(options: ManagerOptions = {}): AgentManager {
   };
 
   const connect = (view: AgentView, launch: LaunchOptions, how: "new" | "resume") => {
-    const child = spawn(launch.command, launch.args, { cwd: view.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(launch.command, launch.args, { cwd: view.cwd, env: boardProcessEnv(), stdio: ["pipe", "pipe", "pipe"] });
     const entry: Internal = { view, child, rpc: undefined as unknown as Rpc, init: Promise.resolve() };
     entry.rpc = createRpc(child, {
       onNotification: (msg) => onNotification(entry, msg),

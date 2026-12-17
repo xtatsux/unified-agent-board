@@ -421,3 +421,47 @@ test("親子は保存から復元しても保たれ、古い保存（parentId �
   assert.equal(second.get(parent.id)?.parentId, null);
   await first.shutdown();
 });
+
+test("ボード管理の ACP プロセスには Herdr の環境変数を渡さない", async () => {
+  const previous = process.env.HC_TERMINAL_ID;
+  const previousHerdr = process.env.HERDR_SESSION_ID;
+  process.env.HC_TERMINAL_ID = "t-herdr";
+  process.env.HERDR_SESSION_ID = "herdr-session";
+  try {
+    const m = createAgentManager();
+    const a = m.start({ name: "env", source: "test", cwd: process.cwd(), command: process.execPath, args: [fake, "SHOW_ENV"], role: "worker", mode: "auto" });
+    await m.ready(a.id);
+    await m.prompt(a.id, "SHOW_ENV");
+    const output = m.get(a.id)!.transcript.filter((e) => e.kind === "agent").map((e) => e.text).join("");
+    assert.match(output, /HOME=/);
+    assert.doesNotMatch(output, /HC_TERMINAL_ID=/);
+    assert.doesNotMatch(output, /HERDR_SESSION_ID=/);
+    m.stop(a.id);
+  } finally {
+    if (previous === undefined) delete process.env.HC_TERMINAL_ID;
+    else process.env.HC_TERMINAL_ID = previous;
+    if (previousHerdr === undefined) delete process.env.HERDR_SESSION_ID;
+    else process.env.HERDR_SESSION_ID = previousHerdr;
+  }
+});
+
+test("再開時も Herdr の環境変数を渡さない", async () => {
+  const previous = process.env.HC_TERMINAL_ID;
+  process.env.HC_TERMINAL_ID = "t-herdr";
+  try {
+    const m = createAgentManager();
+    const a = await start(m, "auto");
+    await m.prompt(a.id, "first");
+    m.complete(a.id);
+    await waitFor(() => m.get(a.id)!.exitCode !== undefined);
+    m.reopen(a.id, launch(["SHOW_ENV"], "auto"));
+    await m.ready(a.id);
+    await m.prompt(a.id, "SHOW_ENV");
+    const output = m.get(a.id)!.transcript.filter((e) => e.kind === "agent").map((e) => e.text).join("");
+    assert.doesNotMatch(output, /HC_TERMINAL_ID=/);
+    m.stop(a.id);
+  } finally {
+    if (previous === undefined) delete process.env.HC_TERMINAL_ID;
+    else process.env.HC_TERMINAL_ID = previous;
+  }
+});

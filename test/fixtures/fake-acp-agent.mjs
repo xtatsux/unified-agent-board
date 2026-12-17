@@ -68,6 +68,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         reply(`decision:${result.outcome.outcome}:${result.outcome.optionId ?? ""}`);
         send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
       });
+    } else if (text.includes("SHOW_ENV")) {
+      reply(Object.keys(process.env).filter((k) => /^(HOME|HC_|HERDR_)/.test(k)).sort().map((k) => `${k}=${process.env[k]}`).join("\n"));
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
     } else if (text.includes("SHOW_MCP")) {
       reply("mcp:" + JSON.stringify(lastMcpServers));
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });

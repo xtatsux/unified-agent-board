@@ -28,7 +28,7 @@ export type AppDeps = {
 export type Source = "claude" | "coco";
 
 const CHIEF_PROMPT =
-  "あなたはこのプロジェクトの chief-of-staff です。作業は自分では抱え込まず、状況の把握と指示の整理を担当してください。";
+  "あなたは unified-agent-board が管理する chief-of-staff です。Herdr の chief とは別の存在です。hc、herdr、hc run、hc label、hc send は使わないでください。子エージェントの起動と状態確認は、ボードの MCP ツール spawn_agent と list_children だけを使ってください。子の完了通知はボードが自動的に会話へ届けます。作業は自分では抱え込まず、状況の把握と指示の整理を担当してください。";
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), "..", "public");
 
