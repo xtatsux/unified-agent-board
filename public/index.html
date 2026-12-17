@@ -2,174 +2,63 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>unified-agent-board</title>
-<style>
-  body { font-family: -apple-system, sans-serif; margin: 0; display: grid; grid-template-columns: 240px 1fr; height: 100vh; }
-  aside { border-right: 1px solid #ddd; overflow: auto; padding: 12px; }
-  main { overflow: auto; padding: 16px; }
-  h2 { font-size: 14px; margin: 16px 0 6px; }
-  .proj { padding: 6px; border-radius: 6px; cursor: pointer; }
-  .proj.sel { background: #eef; }
-  .sec { font-weight: 600; margin-top: 14px; }
-  .needs { color: #c60; }
-  .row { font-size: 13px; padding: 4px 0; }
-  .muted { color: #888; font-size: 12px; }
-  .transcript { background: #fafafa; border: 1px solid #ddd; padding: 8px; max-height: 320px; overflow: auto; font-size: 13px; white-space: pre-wrap; }
-  .user { color: #235; } .tool { color: #777; } .system { color: #a33; }
-  .approval { border: 1px solid #c60; padding: 8px; margin: 8px 0; border-radius: 6px; }
-  input, select, button { font: inherit; padding: 4px 6px; }
-  #err { color: #a33; font-size: 12px; }
-</style>
+<link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<aside>
-  <h2>プロジェクト</h2>
-  <div id="projects"></div>
-  <h2>追加</h2>
-  <input id="newPath" placeholder="/絶対パス" style="width:100%">
-  <button id="addProj">登録</button>
-  <div id="err"></div>
-</aside>
-<main>
-  <p id="hint" class="muted">左からプロジェクトを選んでください。</p>
-  <section id="project" hidden>
-    <h2 id="projTitle"></h2>
-    <div id="repo"></div>
-    <h2>エージェント開始</h2>
-    <div>
-      <select id="source"><option value="claude">Claude Code</option><option value="coco">CoCo</option></select>
-      <select id="role"><option value="chief">chief-of-staff</option><option value="worker">worker</option></select>
-      <input id="agentName" placeholder="名前">
-      <button id="start">起動</button>
+<div class="shell" id="shell">
+  <aside class="sidebar">
+    <a class="nav" id="navBoard" href="#/">一覧</a>
+    <div class="section-title"><span>要対応</span><span class="badge" id="inboxCount" hidden></span></div>
+    <div id="inbox"></div>
+    <div class="section-title"><span>プロジェクト</span><button class="icon-btn" id="openAdd" title="プロジェクトを追加" aria-label="プロジェクトを追加">＋</button></div>
+    <div id="tree"></div>
+    <div class="err" id="err"></div>
+  </aside>
+  <main class="main" id="main">
+    <section id="boardView"><div class="board" id="board"></div></section>
+    <section id="agentView" hidden>
+      <div class="agent-head">
+        <div class="crumb"><span id="crumbRole"></span><span id="crumb"></span>
+          <span class="actions">
+            <select id="source" hidden></select>
+            <button id="cancel">中断</button>
+            <button id="reopen" hidden>再開</button>
+            <button id="complete">完了にする</button>
+          </span>
+        </div>
+        <div class="tabs"><a id="tabConv" href="#">会話</a><a id="tabDiff" href="#">差分</a></div>
+      </div>
+      <div id="agentChildren"></div>
+      <div class="agent-body" id="agentBody"></div>
+      <div class="composer" id="composer">
+        <input id="txt" placeholder="指示を入力（Enter で送信）" autocomplete="off">
+        <button class="primary" id="send">送信</button>
+      </div>
+    </section>
+  </main>
+  <aside class="timeline" id="timeline"></aside>
+</div>
+<div class="statusbar" id="statusbar"></div>
+<div class="toast" id="toast" hidden></div>
+<div class="overlay" id="dirModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="プロジェクトを追加">
+    <h2>プロジェクトを追加</h2>
+    <div class="muted">エージェントを動かすディレクトリを選びます。</div>
+    <div class="crumbs" id="dirCrumbs"></div>
+    <div class="pathrow">
+      <input id="dirPath" placeholder="/絶対パス（Enter で移動）" autocomplete="off">
+      <label class="hiddenopt"><input type="checkbox" id="dirHidden"> 隠しフォルダ</label>
     </div>
-    <h2>エージェント</h2>
-    <div id="agents"></div>
-    <div id="detail" hidden>
-      <h2 id="agentTitle"></h2>
-      <div id="agentBody"></div>
-      <div><input id="txt" style="width:70%"> <button id="send">送信</button> <button id="cancel">中断</button> <button id="stop">停止</button></div>
+    <div class="dirlist" id="dirList"></div>
+    <div class="err" id="dirErr"></div>
+    <div class="modal-actions">
+      <button id="dirCancel">キャンセル</button>
+      <button class="primary" id="dirRegister">このフォルダを登録</button>
     </div>
-    <h2>Worktree</h2>
-    <div id="worktrees"></div>
-    <h2>セッション履歴 (Claude Code)</h2>
-    <div id="sessions"></div>
-  </section>
-</main>
-<script type="module">
-import { renderProjects, renderRepo, renderAgents, renderWorktrees, renderSessions, renderAgentBody, agentTitle, setIfChanged } from "/render.js";
-
-const token = new URLSearchParams(location.hash.slice(1)).get("token") || "";
-const $ = (id) => document.getElementById(id);
-let overview = [];
-let selected = null;
-let openAgent = null;
-
-async function api(path, opts = {}) {
-  const res = await fetch(path, { ...opts, headers: { "x-uab-token": token, "content-type": "application/json" } });
-  if (res.status === 204 || res.status === 202) return null;
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error || res.status);
-  return body;
-}
-
-const showError = (e) => { $("err").textContent = e ? String(e.message ?? e) : ""; };
-
-async function refresh() {
-  try {
-    overview = await api("/api/overview");
-    showError(null);
-  } catch (e) { showError(e); return; }
-  setIfChanged($("projects"), renderProjects(overview, selected));
-  const p = overview.find((x) => x.path === selected);
-  $("project").hidden = !p;
-  $("hint").hidden = !!p;
-  if (!p) return;
-  $("projTitle").textContent = `${p.name}  ${p.path}`;
-  setIfChanged($("repo"), renderRepo(p));
-  setIfChanged($("agents"), renderAgents(p));
-  setIfChanged($("worktrees"), renderWorktrees(p));
-  setIfChanged($("sessions"), renderSessions(p));
-  if (openAgent && !p.agents.some((a) => a.id === openAgent)) openAgent = null;
-  await refreshDetail();
-}
-
-async function refreshDetail() {
-  $("detail").hidden = !openAgent;
-  if (!openAgent) return;
-  let a;
-  try { a = await api(`/api/agents/${openAgent}`); } catch { openAgent = null; $("detail").hidden = true; return; }
-  $("agentTitle").textContent = agentTitle(a);
-  const t = $("agentBody").querySelector(".transcript");
-  const atBottom = !t || t.scrollTop + t.clientHeight >= t.scrollHeight - 8;
-  if (setIfChanged($("agentBody"), renderAgentBody(a))) {
-    const nt = $("agentBody").querySelector(".transcript");
-    if (nt && atBottom) nt.scrollTop = nt.scrollHeight;
-  }
-}
-
-$("projects").addEventListener("click", (e) => {
-  const el = e.target.closest(".proj");
-  if (!el) return;
-  selected = el.dataset.path;
-  openAgent = null;
-  $("agentBody").dataset.html = "";
-  refresh();
-});
-
-$("agents").addEventListener("click", (e) => {
-  const a = e.target.closest("[data-agent]");
-  if (!a) return;
-  e.preventDefault();
-  openAgent = a.dataset.agent;
-  $("agentBody").dataset.html = "";
-  refreshDetail();
-});
-
-$("agentBody").addEventListener("click", async (e) => {
-  const btn = e.target.closest("[data-req]");
-  if (!btn) return;
-  btn.disabled = true;
-  try {
-    await api(`/api/agents/${openAgent}/approve`, { method: "POST", body: JSON.stringify({ requestId: Number(btn.dataset.req), optionId: btn.dataset.opt || null }) });
-  } catch (err) { showError(err); }
-  refreshDetail();
-});
-
-$("start").addEventListener("click", async () => {
-  const btn = $("start");
-  btn.disabled = true;
-  try {
-    const a = await api("/api/agents", { method: "POST", body: JSON.stringify({ projectPath: selected, source: $("source").value, role: $("role").value, name: $("agentName").value || undefined }) });
-    openAgent = a.id;
-    $("agentBody").dataset.html = "";
-    $("agentName").value = "";
-  } catch (err) { showError(err); }
-  btn.disabled = false;
-  refresh();
-});
-
-$("send").addEventListener("click", async () => {
-  const text = $("txt").value;
-  if (!text || !openAgent) return;
-  $("txt").value = "";
-  try { await api(`/api/agents/${openAgent}/input`, { method: "POST", body: JSON.stringify({ text }) }); } catch (err) { showError(err); }
-  refreshDetail();
-});
-$("txt").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) $("send").click(); });
-$("cancel").addEventListener("click", () => api(`/api/agents/${openAgent}/cancel`, { method: "POST" }).catch(showError));
-$("stop").addEventListener("click", async () => {
-  await api(`/api/agents/${openAgent}`, { method: "DELETE" }).catch(showError);
-  openAgent = null;
-  refresh();
-});
-
-$("addProj").addEventListener("click", async () => {
-  try { await api("/api/projects", { method: "POST", body: JSON.stringify({ path: $("newPath").value }) }); $("newPath").value = ""; } catch (err) { showError(err); }
-  refresh();
-});
-
-refresh();
-setInterval(refresh, 3000);
-</script>
+  </div>
+</div>
+<script type="module" src="/app.js"></script>
 </body>
 </html>
