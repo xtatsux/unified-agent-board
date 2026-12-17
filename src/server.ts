@@ -90,9 +90,21 @@ export function createApp(deps: AppDeps) {
         childrenOf(agentId).map((c) => ({ id: c.id, name: c.name, status: c.status, section: toSection(c).section })),
     });
 
-  const agentView = (v: AgentView) => ({ ...v, ...toSection(v), live: deps.agents.isLive(v.id) });
+  // ボード自身のツール（子の起動など）は、毎回の承認を必須にする。永続許可は画面に出さず、API でも拒否する。
+  const isBoardTool = (title: string) => /unified-agent-board|spawn_agent|list_children/.test(title);
+  const isPersistent = (kind: string) => kind === "allow_always";
+  const withoutPersistent = (v: AgentView): AgentView => ({
+    ...v,
+    approvals: v.approvals.map((r) => (isBoardTool(r.title) ? { ...r, options: r.options.filter((o) => !isPersistent(o.kind)) } : r)),
+  });
 
-  const card = (v: AgentView) => {
+  const agentView = (raw: AgentView) => {
+    const v = withoutPersistent(raw);
+    return { ...v, ...toSection(v), live: deps.agents.isLive(v.id) };
+  };
+
+  const card = (raw: AgentView) => {
+    const v = withoutPersistent(raw);
     const { transcript, plan, ...rest } = v;
     const tools = transcript.filter((e) => e.kind === "tool");
     const lastTool = tools[tools.length - 1];
@@ -242,6 +254,11 @@ export function createApp(deps: AppDeps) {
         if (action === "approve" && req.method === "POST") {
           const body = await readBody(req);
           const optionId = body.optionId === null || body.optionId === undefined ? null : String(body.optionId);
+          const pending = view.approvals.find((r) => r.requestId === Number(body.requestId));
+          const chosen = pending?.options.find((o) => o.optionId === optionId);
+          if (pending && chosen && isBoardTool(pending.title) && isPersistent(chosen.kind)) {
+            return send(res, 400, { error: "ボード自身のツールには、永続許可（今後は確認しない）は使えません。毎回の承認を選んでください" });
+          }
           try {
             deps.agents.approve(id, Number(body.requestId), optionId);
           } catch (e) {

@@ -48,7 +48,27 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const reply = (t) =>
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } } } });
     const update = (u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: u } });
-    if (text.includes("SHOW_MCP")) {
+    if (text.includes("MCP_APPROVAL")) {
+      const reqId = 2000 + msg.id;
+      send({
+        jsonrpc: "2.0",
+        id: reqId,
+        method: "session/request_permission",
+        params: {
+          sessionId: "s1",
+          toolCall: { toolCallId: "tm", title: "unified-agent-board: spawn_agent", kind: "other", status: "pending" },
+          options: [
+            { optionId: "allow-once", kind: "allow_once", name: "Yes" },
+            { optionId: "allow-with-updates", kind: "allow_always", name: "Yes, and don't ask again for Spawn Agent commands" },
+            { optionId: "reject", kind: "reject_once", name: "No" },
+          ],
+        },
+      });
+      pendingPrompts.set(reqId, (result) => {
+        reply(`decision:${result.outcome.outcome}:${result.outcome.optionId ?? ""}`);
+        send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      });
+    } else if (text.includes("SHOW_MCP")) {
       reply("mcp:" + JSON.stringify(lastMcpServers));
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
     } else if (text.includes("TOOLS")) {

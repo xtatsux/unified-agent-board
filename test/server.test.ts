@@ -378,3 +378,48 @@ test("子エージェントの起動は、プロジェクト外の親を許さ�
     await close();
   }
 });
+
+test("ボード自身のツールの承認では、永続許可（今後は確認しない）を出さず、選んでも拒否する", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const a = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "chief", name: "guard" }) })).json()) as { id: string };
+    await agents.ready(a.id);
+    const turn = agents.prompt(a.id, "MCP_APPROVAL");
+    const view = async () => (await (await fetch(`${base}/api/agents/${a.id}`, { headers: auth })).json()) as { approvals: { requestId: number; options: { optionId: string; kind: string }[] }[] };
+    for (let i = 0; i < 50 && (await view()).approvals.length === 0; i++) await new Promise((r) => setTimeout(r, 40));
+    const approval = (await view()).approvals[0]!;
+    assert.deepEqual(approval.options.map((o) => o.optionId), ["allow-once", "reject"], "永続許可の選択肢は画面に出さない");
+
+    const forced = await fetch(`${base}/api/agents/${a.id}/approve`, { method: "POST", headers: auth, body: JSON.stringify({ requestId: approval.requestId, optionId: "allow-with-updates" }) });
+    assert.equal(forced.status, 400);
+    assert.match(((await forced.json()) as { error: string }).error, /永続/);
+    assert.equal((await view()).approvals.length, 1, "拒否した後も承認要求は残る");
+
+    const ok = await fetch(`${base}/api/agents/${a.id}/approve`, { method: "POST", headers: auth, body: JSON.stringify({ requestId: approval.requestId, optionId: "allow-once" }) });
+    assert.equal(ok.status, 204);
+    await turn;
+    assert.ok(agents.get(a.id)!.transcript.some((e) => e.kind === "agent" && e.text === "decision:selected:allow-once"));
+    await agents.shutdown();
+  } finally {
+    await close();
+  }
+});
+
+test("ボード以外のツールの永続許可は、これまでどおり選べる", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const a = (await (await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "claude", role: "worker", name: "plain" }) })).json()) as { id: string };
+    await agents.ready(a.id);
+    const turn = agents.prompt(a.id, "NEEDS_APPROVAL");
+    for (let i = 0; i < 50 && agents.get(a.id)!.approvals.length === 0; i++) await new Promise((r) => setTimeout(r, 40));
+    const view = (await (await fetch(`${base}/api/agents/${a.id}`, { headers: auth })).json()) as { approvals: { options: { optionId: string }[] }[] };
+    assert.ok(view.approvals[0]!.options.some((o) => o.optionId === "allow"));
+    agents.approve(a.id, agents.get(a.id)!.approvals[0]!.requestId, null);
+    await turn;
+    await agents.shutdown();
+  } finally {
+    await close();
+  }
+});
