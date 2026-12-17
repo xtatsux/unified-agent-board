@@ -423,3 +423,16 @@ test("ボード以外のツールの永続許可は、これまでどおり選�
     await close();
   }
 });
+
+test("CoCo を chief として起動する要求は 400 で拒否し、プロセスは起動しない", async () => {
+  const { base, project, close, agents } = await setup();
+  try {
+    await fetch(`${base}/api/projects`, { method: "POST", headers: auth, body: JSON.stringify({ path: project }) });
+    const res = await fetch(`${base}/api/agents`, { method: "POST", headers: auth, body: JSON.stringify({ projectPath: project, source: "coco", role: "chief", name: "nope" }) });
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as { error: string }).error, /chief は Claude Code/);
+    assert.equal(agents.list().length, 0);
+  } finally {
+    await close();
+  }
+});

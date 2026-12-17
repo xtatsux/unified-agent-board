@@ -228,6 +228,9 @@ export function createApp(deps: AppDeps) {
         }
         const role: Role = body.role === "chief" ? "chief" : "worker";
         const source: Source = body.source === "coco" ? "coco" : "claude";
+        if (role === "chief" && source !== "claude") {
+          return send(res, 400, { error: "chief は Claude Code のみ対応です。CoCo は ACP から MCP の接続を受け付けないため、worker として使ってください" });
+        }
         const name = String(body.name || role);
         const existing = deps.agents.list().find((a) => a.status === "starting" && a.cwd === projectPath && a.source === source && a.role === role && a.name === name);
         if (existing) return send(res, 201, agentView(existing));

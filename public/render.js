@@ -31,6 +31,12 @@ export function setIfChanged(el, html) {
   return true;
 }
 
+export const canBeChief = (source) => source === "claude";
+
+export function renderRoleBadge(role) {
+  return role === "chief" ? `<span class="role chief">chief</span>` : `<span class="role worker">worker</span>`;
+}
+
 const allAgents = (overview) => overview.flatMap((p) => p.agents.map((a) => ({ ...a, project: p })));
 const cardTitle = (a) => a.title || a.name;
 const reasonLabel = (reason) => String(reason ?? "").replace(/^you:\s*/, "");
@@ -57,7 +63,7 @@ export function renderTree(overview, selectedPath, selectedAgent) {
       const counts = `${needs ? `<span class="needs">›${needs}</span>` : ""}${working ? ` <span class="working">✱${working}</span>` : ""}`;
       const items = p.agents
         .filter((a) => a.section !== "done")
-        .map((a) => `<a class="item ${a.id === selectedAgent ? "sel" : ""}" href="#/agents/${esc(a.id)}" data-agent="${esc(a.id)}"><span class="icon ${esc(a.section)}">${SECTION_ICON[a.section] ?? "○"}</span>${esc(cardTitle(a))}</a>`)
+        .map((a) => `<a class="item ${a.id === selectedAgent ? "sel" : ""}" href="#/agents/${esc(a.id)}" data-agent="${esc(a.id)}"><span class="icon ${esc(a.section)}">${SECTION_ICON[a.section] ?? "○"}</span>${a.role === "chief" ? renderRoleBadge("chief") + " " : ""}${esc(cardTitle(a))}</a>`)
         .join("");
       return `<div class="proj ${p.path === selectedPath ? "sel" : ""}" data-path="${esc(p.path)}"><span class="dot" style="background:${projectColor(p.name)}"></span><b>${esc(p.name)}</b><span class="counts">${counts}</span></div>${items}`;
     })
@@ -82,7 +88,7 @@ export function renderToast(toast) {
   return `<span class="toast-msg">${esc(toast.message)}</span><button data-undo="${esc(toast.agentId)}">元に戻す</button><button class="toast-close" data-toast-close aria-label="閉じる">×</button>`;
 }
 
-function renderCard(a, now) {
+function renderCard(a, now, parentName) {
   const tool = a.lastTool
     ? `<div class="tool-line ${a.lastTool.status === "in_progress" ? "live" : ""}"><span class="mono">${esc(a.lastTool.title)}</span>${a.lastTool.status === "in_progress" ? ` <span class="muted">${esc(formatElapsed(now - a.lastTool.startedAt))}</span>` : ""}</div>`
     : "";
@@ -99,7 +105,7 @@ function renderCard(a, now) {
   const action = label ? `<div class="card-actions"><button class="reopen" data-reopen="${esc(a.id)}">${esc(label === "完了を戻す" ? "戻す" : label)}</button></div>` : "";
   return `<div class="card" data-agent="${esc(a.id)}">
     <a class="card-title" href="#/agents/${esc(a.id)}">${esc(cardTitle(a))}</a>
-    <div class="card-proj"><span class="dot" style="background:${projectColor(a.project.name)}"></span>${esc(a.project.name)}</div>
+    <div class="card-proj"><span class="dot" style="background:${projectColor(a.project.name)}"></span>${esc(a.project.name)} ${renderRoleBadge(a.role)}${parentName ? ` <span class="muted">親: ${esc(parentName)}</span>` : ""}</div>
     ${tool}${plan}${footer}${action}
   </div>`;
 }
@@ -107,11 +113,12 @@ function renderCard(a, now) {
 export function renderBoard(overview, now, opts = {}) {
   const doneLimit = opts.doneLimit ?? 20;
   const agents = allAgents(overview);
+  const nameById = new Map(agents.map((a) => [a.id, a.name]));
   return COLUMNS.map(([key, label]) => {
     const list = agents.filter((a) => a.section === key || (key === "working" && a.section === "waiting"));
     const sorted = [...list].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
     const shown = key === "done" ? sorted.slice(0, doneLimit) : sorted;
-    const body = shown.length ? shown.map((a) => renderCard(a, now)).join("") : `<div class="muted empty">なし</div>`;
+    const body = shown.length ? shown.map((a) => renderCard(a, now, a.parentId ? nameById.get(a.parentId) : null)).join("") : `<div class="muted empty">なし</div>`;
     return `<section class="col ${key}"><h3>${label} <span class="count">${list.length}</span></h3>${body}</section>`;
   }).join("");
 }
@@ -252,7 +259,7 @@ export function renderDirBrowser(listing) {
 export function renderChildren(children) {
   if (!children || children.length === 0) return "";
   const rows = children
-    .map((c) => `<a class="child-row" href="#/agents/${esc(c.id)}" data-agent="${esc(c.id)}"><span class="icon ${esc(c.section)}">${SECTION_ICON[c.section] ?? "○"}</span>${esc(c.name)} <span class="muted">${esc(STATUS_LABEL[c.status] ?? c.status)}${c.reason ? " · " + esc(reasonLabel(c.reason)) : ""}</span></a>`)
+    .map((c) => `<a class="child-row" href="#/agents/${esc(c.id)}" data-agent="${esc(c.id)}"><span class="icon ${esc(c.section)}">${SECTION_ICON[c.section] ?? "○"}</span>${renderRoleBadge(c.role ?? "worker")} ${esc(c.name)} <span class="muted">${esc(STATUS_LABEL[c.status] ?? c.status)}${c.reason ? " · " + esc(reasonLabel(c.reason)) : ""}</span></a>`)
     .join("");
   return `<div class="children"><div class="children-title">子エージェント (${children.length})</div>${rows}</div>`;
 }

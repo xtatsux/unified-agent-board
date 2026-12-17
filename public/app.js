@@ -1,4 +1,4 @@
-import { renderInbox, renderTree, renderBoard, renderConversation, renderGitDiff, renderTimeline, renderStatusBar, renderDirBrowser, renderDirCrumbs, renderToast, reopenLabel, renderChildren, setIfChanged } from "/render.js";
+import { renderInbox, renderTree, renderBoard, renderConversation, renderGitDiff, renderTimeline, renderStatusBar, renderDirBrowser, renderDirCrumbs, renderToast, reopenLabel, renderChildren, renderRoleBadge, canBeChief, setIfChanged } from "/render.js";
 import { parseHash, hashFor } from "/route.js";
 
 const $ = (id) => document.getElementById(id);
@@ -84,15 +84,25 @@ function startFormHtml() {
   if (!p) return "";
   return `<div class="startform"><b>${p.name}</b> <span class="muted">${p.path}</span><br>
     <select id="sfSource"><option value="claude">Claude Code</option><option value="coco">CoCo</option></select>
-    <select id="sfRole"><option value="chief">chief-of-staff</option><option value="worker">worker</option></select>
+    <select id="sfRole"><option value="chief">chief（Claude Code のみ）</option><option value="worker">worker</option></select>
     <input id="sfName" placeholder="名前（省略可）">
     <input id="sfPrompt" placeholder="最初の指示（省略可）" style="width:280px">
     <button class="primary" id="sfStart">起動</button></div>`;
 }
 
+function syncRoleOptions() {
+  const chief = $("sfRole").querySelector('option[value="chief"]');
+  const ok = canBeChief($("sfSource").value);
+  chief.disabled = !ok;
+  if (!ok && $("sfRole").value === "chief") $("sfRole").value = "worker";
+  $("sfRole").title = ok ? "" : "CoCo は chief にできません。worker として起動します";
+}
+
 function bindStartForm() {
   const btn = $("sfStart");
   if (!btn) return;
+  $("sfSource").addEventListener("change", syncRoleOptions);
+  syncRoleOptions();
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     try {
@@ -144,6 +154,7 @@ async function refreshDetail() {
   detail = a;
   const card = findCard(id);
   $("crumb").textContent = `${card ? card.project.name : ""} / ${a.title || a.name}`;
+  setIfChanged($("crumbRole"), renderRoleBadge(a.role));
   const finished = a.status === "done" || a.status === "starting" || a.status === "error";
   const reopenText = reopenLabel(a);
   $("composer").hidden = !a.live || a.status === "starting";

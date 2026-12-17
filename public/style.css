@@ -87,6 +87,9 @@ body {
 .need-label { color: var(--blue); font-weight: 600; }
 .ok { color: var(--green); }
 .empty { padding: 6px 4px; }
+.role { font-size: 10px; line-height: 1.5; padding: 0 6px; border-radius: 9px; font-weight: 600; white-space: nowrap; }
+.role.chief { background: #e8eaff; color: var(--blue); }
+.role.worker { background: #eceef3; color: #666; font-weight: 400; }
 .card { cursor: pointer; }
 a.card-title { display: block; color: inherit; text-decoration: none; }
 .card-actions { margin-top: 8px; }

@@ -75,7 +75,7 @@ test("カンバンは 4 列で、完了は件数のみ多くても先頭を表�
 test("カードにはプロジェクト名・タイトル・plan の進みが出る", () => {
   const html = r.renderBoard([project([card({ section: "working", planDone: 2, planTotal: 5 })])], NOW, {});
   assert.match(html, /ログイン修正/);
-  assert.match(html, />web</);
+  assert.match(html, /<\/span>web /);
   assert.match(html, /2\/5/);
 });
 
@@ -255,4 +255,38 @@ test("子エージェントの一覧は、名前・状態・区分を出し、�
 
 test("子の名前は無害化される", () => {
   assert.doesNotMatch(r.renderChildren([{ id: "x", name: "<img onerror=1>", status: "idle", section: "idle", reason: "" }]), /<img/);
+});
+
+test("役割バッジは chief と worker を区別する", () => {
+  assert.match(r.renderRoleBadge("chief"), /class="role chief"[^>]*>chief</);
+  assert.match(r.renderRoleBadge("worker"), /class="role worker"[^>]*>worker</);
+});
+
+test("カードに役割バッジが出て、worker には親の chief 名が出る", () => {
+  const boss = card({ id: "boss", name: "boss-e2e", role: "chief", title: "全体の指揮", section: "working" });
+  const kid = card({ id: "kid", name: "kid", role: "worker", title: "調査", section: "working", parentId: "boss" });
+  const html = r.renderBoard([project([boss, kid])], NOW, {});
+  assert.match(html, /class="role chief"/);
+  assert.match(html, /class="role worker"/);
+  assert.match(html, /親[^<]*boss-e2e/);
+});
+
+test("親を持たない worker には親の表示を出さない", () => {
+  const html = r.renderBoard([project([card({ id: "w", role: "worker", section: "working" })])], NOW, {});
+  assert.doesNotMatch(html, /親/);
+});
+
+test("プロジェクト木は chief に印を付ける", () => {
+  const html = r.renderTree([project([card({ id: "boss", role: "chief", section: "working" }), card({ id: "w", role: "worker", section: "working" })])], null, null);
+  assert.match(html, /data-agent="boss"[^>]*>[\s\S]*?class="role chief"/);
+  assert.equal((html.match(/class="role chief"/g) ?? []).length, 1);
+});
+
+test("子の一覧の各行に worker バッジが出る", () => {
+  assert.match(r.renderChildren([{ id: "k", name: "kid", status: "idle", section: "idle", reason: "", role: "worker" }]), /class="role worker"/);
+});
+
+test("chief に使える種別は Claude Code だけ", () => {
+  assert.equal(r.canBeChief("claude"), true);
+  assert.equal(r.canBeChief("coco"), false);
 });
